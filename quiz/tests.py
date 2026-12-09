@@ -2664,16 +2664,23 @@ class CiCdFilesTests(TestCase):
         self.assertNotIn('.env.docker', workflow.split('deploy:')[0])
         self.assertIn('SECRET_KEY: ci-only-not-a-real-secret', workflow)
 
-    def test_deploy_script_never_overwrites_local_changes(self):
-        content = (settings.BASE_DIR / 'scripts' / 'deploy.ps1').read_bytes()
-        # PowerShell 5.1 читає .ps1 без BOM як ANSI, і кирилиця ламається
-        self.assertTrue(content.startswith(codecs.BOM_UTF8))
-        self.assertEqual(content.count(b'\n'), content.count(b'\r\n'))
-        text = content.decode('utf-8-sig')
-        self.assertIn('git merge --ff-only origin/main', text)
-        self.assertNotIn('reset --hard', text)
-        self.assertIn('docker compose --env-file .env.docker up -d --build', text)
-        self.assertIn("'healthy'", text)
+    def test_deploy_runs_server_script_over_ssh(self):
+        workflow = self.workflow()
+        deploy = workflow[workflow.index('\n  deploy:'):]
+        # Без BatchMode ssh чекав би пароля, і викладка зависла б замість помилки
+        self.assertIn('ssh -o BatchMode=yes', deploy)
+        self.assertIn('vars.DEPLOY_SSH', deploy)
+        self.assertIn('$env:DEPLOY_PATH/deploy.sh', deploy)
+        self.assertIn('$LASTEXITCODE -ne 0', deploy)
+        # Адреса сервера й ключ не лежать у відкритому репозиторії
+        self.assertNotRegex(workflow, r'\d+\.\d+\.\d+\.\d+')
+        self.assertNotIn('PRIVATE KEY', workflow)
+        self.assertNotIn('secrets.', workflow)
+
+    def test_deploy_step_is_ascii_for_windows_powershell(self):
+        workflow = self.workflow()
+        run = workflow[workflow.index('        run: |', workflow.index('\n  deploy:')):]
+        self.assertTrue(run.isascii())
 
 
 class DockerFilesTests(TestCase):

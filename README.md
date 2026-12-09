@@ -103,13 +103,13 @@ docker compose --env-file .env.docker down
 
 Після кожного push і pull request GitHub Actions (`.github/workflows/ci.yml`) перевіряє код на своїх серверах: тести на PostgreSQL, як у Docker, перевірку міграцій і збирання образу. Результат видно на вкладці **Actions** репозиторію.
 
-Викладка на сайт іде на цьому компʼютері, коли зміни потрапили в `main` і тести пройшли: `scripts/deploy.ps1` забирає код у теку сайту (лише перемотуванням вперед, власні зміни в теці зупиняють викладку), перезбирає контейнери й чекає, поки сайт стане здоровим. Щоб її ввімкнути:
+Викладка йде після того, як зміни потрапили в `main` і тести пройшли: runner на компʼютері власника заходить на сервер по SSH своїм ключем і запускає там `deploy.sh`. Скрипт лежить лише на сервері (не в git): він робить `git pull`, перезбирає контейнери, оновлює конфіг nginx і перевіряє сайт. Ключ SSH у GitHub не зберігається. Щоб викладка працювала:
 
-1. У репозиторії: Settings → Actions → Runners → **New self-hosted runner** → Windows. Виконай показані команди в окремій теці, наприклад `C:ctions-runner`. На питання про мітки додай `kvizi`. Запускай runner від свого користувача (`run.cmd`), бо йому потрібен Docker Desktop.
-2. Settings → Secrets and variables → Actions → Variables: `DEPLOY_ENABLED` = `true`, і `KVIZI_DIR`, якщо тека сайту не `E:\Kvizi`.
-3. Settings → Actions → General: **Require approval for all external contributors**. Репозиторій відкритий, і без цього чужий pull request міг би запустити свій код на твоєму компʼютері.
+1. Settings → Actions → Runners → **New self-hosted runner** → Windows. Розпакуй runner у `C:\actions-runner` і зареєструй з міткою `kvizi`: `.\config.cmd --url https://github.com/dol4iua/qvease --labels kvizi --unattended --token ТОКЕН_ІЗ_GITHUB`. Запускай `run.cmd` від свого користувача: йому потрібен твій SSH-ключ без пароля, з яким `ssh користувач@сервер` заходить без питань.
+2. Settings → Secrets and variables → Actions → Variables: `DEPLOY_ENABLED` = `true`, `DEPLOY_SSH` = `користувач@адреса-сервера`, `DEPLOY_PATH` = тека проєкту на сервері, де лежить `deploy.sh`.
+3. Settings → Actions → General: **Require approval for all external contributors**. Репозиторій відкритий, і без цього чужий pull request міг би запустити свій код на компʼютері з runner.
 
-Викласти вручну без GitHub: `powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1`.
+Якщо конфіг nginx змінився, `deploy.sh` просить пароль sudo і через CI зупиняється з підказкою: тоді один раз запусти його на сервері в терміналі.
 
 ## Безпека
 

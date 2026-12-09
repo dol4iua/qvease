@@ -1,5 +1,5 @@
 # Перевірка кожної зміни й викладка на сайт.
-# tests і docker працюють на серверах GitHub. deploy — на компʼютері з сайтом через self-hosted runner,
+# tests і docker працюють на серверах GitHub. deploy запускає deploy.sh на сервері сайту по SSH
 # лише після push у main, коли тести пройшли, і лише якщо змінна репозиторію DEPLOY_ENABLED = true.
 name: CI/CD
 
@@ -55,13 +55,19 @@ jobs:
   deploy:
     needs: [tests, docker]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    # Runner на компʼютері власника: він заходить на сервер своїм SSH-ключем, тож ключ не зберігається в GitHub
     runs-on: [self-hosted, windows, kvizi]
     concurrency:
       group: deploy
       cancel-in-progress: false
     env:
-      KVIZI_DIR: ${{ vars.KVIZI_DIR }}
+      DEPLOY_SSH: ${{ vars.DEPLOY_SSH }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
     steps:
-      - uses: actions/checkout@v4
-      - shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1
+      # Windows PowerShell 5.1 читає скрипт кроку без BOM як ANSI, тому в ньому лише ASCII
+      - name: deploy.sh on server
+        shell: powershell
+        run: |
+          if (-not $env:DEPLOY_SSH -or -not $env:DEPLOY_PATH) { throw 'Set repository variables DEPLOY_SSH and DEPLOY_PATH' }
+          ssh -o BatchMode=yes -o ConnectTimeout=15 $env:DEPLOY_SSH "$env:DEPLOY_PATH/deploy.sh"
+          if ($LASTEXITCODE -ne 0) { throw "deploy.sh failed with exit code $LASTEXITCODE" }
