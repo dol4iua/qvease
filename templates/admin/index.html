@@ -1,0 +1,66 @@
+{% extends 'admin/base.html' %}
+
+{% block title %}Огляд | {{ site_title }}{% endblock %}
+
+{% block branding %}
+  {% include "unfold/helpers/site_branding.html" %}
+{% endblock %}
+
+{% block content %}
+<style>
+  .kv-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .kv-box { background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .1); border-radius: 12px; padding: 16px; display: block; }
+  a.kv-box:hover { border-color: #8b5cf6; }
+  .kv-value { font-size: 32px; font-weight: 800; line-height: 1.1; color: #fff; }
+  .kv-label { font-size: 13px; opacity: .7; }
+  .kv-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+  .kv-action { background: rgba(139, 92, 246, .16); border: 1px solid rgba(139, 92, 246, .45); border-radius: 10px; padding: 8px 14px; font-weight: 600; color: #fff; }
+  .kv-action:hover { background: rgba(139, 92, 246, .32); }
+  .kv-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .kv-title { font-size: 16px; font-weight: 700; margin: 0 0 10px; color: #fff; }
+  .kv-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid rgba(255, 255, 255, .08); }
+  .kv-row a { color: #c4b5fd; overflow-wrap: anywhere; }
+  .kv-row a:hover { text-decoration: underline; }
+  .kv-meta { font-size: 13px; opacity: .7; white-space: nowrap; }
+</style>
+
+<div class="kv-stats">
+  {% for stat in stats %}
+    <a class="kv-box" href="{{ stat.url }}">
+      <div class="kv-value">{{ stat.value }}</div>
+      <div class="kv-label">{{ stat.label }}</div>
+    </a>
+  {% endfor %}
+</div>
+
+<div class="kv-actions">
+  <a class="kv-action" href="{% url 'admin:quiz_quiz_changelist' %}?is_public__exact=1">Модерація публічних квізів</a>
+  <a class="kv-action" href="{% url 'admin:quiz_tag_changelist' %}">Хештеги</a>
+  <a class="kv-action" href="{% url 'admin:auth_user_changelist' %}">Користувачі</a>
+  <a class="kv-action" href="{% url 'admin:quiz_gameroom_changelist' %}">Кімнати</a>
+  <a class="kv-action" href="{% url 'home' %}">Відкрити сайт</a>
+</div>
+
+<div class="kv-columns">
+  <section class="kv-box">
+    <h2 class="kv-title">Нові публічні квізи</h2>
+    {% for quiz in recent_quizzes %}
+      <div class="kv-row">
+        <a href="{% url 'admin:quiz_quiz_change' quiz.pk %}">{{ quiz }}</a>
+        <span class="kv-meta">{{ quiz.author|default:"приклад" }} · {{ quiz.updated_at|date:"d.m H:i" }}</span>
+      </div>
+    {% empty %}
+      <div class="kv-row"><span class="kv-meta">Публічних квізів ще немає</span></div>
+    {% endfor %}
+  </section>
+  <section class="kv-box">
+    <h2 class="kv-title">Нові користувачі</h2>
+    {% for person in recent_users %}
+      <div class="kv-row">
+        <a href="{% url 'admin:auth_user_change' person.pk %}">{{ person.get_username }}</a>
+        <span class="kv-meta">{{ person.date_joined|date:"d.m.Y" }}</span>
+      </div>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

@@ -1,0 +1,11 @@
+# Секрети, база й файли питань у образ не потрапляють: вони живуть у томах Docker
+.env
+.env.*
+*.sqlite3
+media/
+logs/
+staticfiles/
+venv/
+__pycache__/
+.claude/
+.git/

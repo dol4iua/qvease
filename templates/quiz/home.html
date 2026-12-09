@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+{% block content %}
+<main class="page">
+  <section class="hero">
+    <div class="hero-badge"><span class="live-dot" aria-hidden="true"></span>Квізів у каталозі: {{ total_quizzes }}</div>
+    <h1 class="hero-title">Збирай квізи та <span class="gradient-text">змагайся з друзями</span></h1>
+    <p class="hero-lead">Обери готовий квіз, створи кімнату й веди гру сам, або приєднайся до публічної гри прямо зараз.</p>
+    <form class="search-bar" method="get" role="search">
+      <input type="search" name="q" value="{{ query }}" maxlength="100"
+             placeholder="Пошук за назвою, автором або #хештегом" aria-label="Пошук квізів">
+      {% if active_tag %}<input type="hidden" name="tag" value="{{ active_tag }}">{% endif %}
+      <button class="btn btn-primary" type="submit">Знайти</button>
+    </form>
+    <nav class="tag-list tag-list-center" aria-label="Хештеги">
+      <a class="tag{% if not active_tag %} is-active{% endif %}" href="{% url 'home' %}">Усі</a>
+      {% for tag in tags %}
+        <a class="tag{% if active_tag == tag.slug %} is-active{% endif %}" href="?tag={{ tag.slug }}">#{{ tag.name }}</a>
+      {% endfor %}
+    </nav>
+  </section>
+
+  <div class="home-grid">
+    <section>
+      <div class="section-head">
+        <h2 class="section-title">Квізи</h2>
+        <span class="muted">Знайдено: {{ page.paginator.count }}</span>
+      </div>
+      {% if page.object_list %}
+        <div class="catalog">
+          {% for quiz in page %}
+            <article class="quiz-card">
+              <h3 class="quiz-card-title">{{ quiz }}</h3>
+              <div class="muted">
+                {% if quiz.author %}Автор: {% firstof quiz.author.profile.nickname quiz.author.get_username %}{% else %}Приклад{% endif %}
+              </div>
+              <div class="quiz-card-stats">
+                <span>Раундів: {{ quiz.num_rounds }}</span>
+                <span>Питань: {{ quiz.num_questions }}</span>
+              </div>
+              {% if quiz.tags.all %}
+                <div class="tag-list">
+                  {% for tag in quiz.tags.all %}<a class="tag tag-small" href="?tag={{ tag.slug }}">#{{ tag.name }}</a>{% endfor %}
+                </div>
+              {% endif %}
+              {% include 'quiz/_socials.html' with links=quiz.author.profile.links %}
+              <a class="btn btn-primary quiz-card-play" href="{% url 'room_new' quiz.pk %}">Створити кімнату</a>
+            </article>
+          {% endfor %}
+        </div>
+        {% if page.has_other_pages %}
+          <nav class="pagination" aria-label="Сторінки">
+            {% if page.has_previous %}<a class="btn" href="?{% if base_query %}{{ base_query }}&amp;{% endif %}page={{ page.previous_page_number }}">← Назад</a>{% endif %}
+            <span class="muted">{{ page.number }} з {{ page.paginator.num_pages }}</span>
+            {% if page.has_next %}<a class="btn" href="?{% if base_query %}{{ base_query }}&amp;{% endif %}page={{ page.next_page_number }}">Далі →</a>{% endif %}
+          </nav>
+        {% endif %}
+      {% else %}
+        <div class="empty">За цим запитом квізів не знайдено.</div>
+      {% endif %}
+    </section>
+
+    <aside class="home-side">
+      <form class="side-panel" id="enter-room">
+        <h2 class="side-title">Гра з друзями</h2>
+        <label for="room-code">Маєш код кімнати?
+          <input class="code-input" id="room-code" maxlength="6" autocomplete="off" autocapitalize="characters" required>
+        </label>
+        <button class="btn" type="submit">Зайти в кімнату</button>
+      </form>
+      <section class="side-panel">
+        <div class="section-head">
+          <h2 class="side-title">Публічні ігри</h2>
+          <a href="{% url 'public_games' %}">Усі</a>
+        </div>
+        {% for game in games %}
+          {% include 'quiz/_game_card.html' %}
+        {% empty %}
+          <p class="muted side-empty">Зараз немає відкритих ігор. Створи свою: натисни «Створити кімнату» біля квіза й постав позначку «Публічна гра».</p>
+        {% endfor %}
+      </section>
+    </aside>
+  </div>
+</main>
+<script>
+  document.getElementById('enter-room').addEventListener('submit', (event) => {
+    event.preventDefault();
+    location.href = '/r/' + encodeURIComponent(document.getElementById('room-code').value.trim().toUpperCase());
+  });
+</script>
+{% endblock %}

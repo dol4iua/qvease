@@ -1,0 +1,5 @@
+{% extends 'base.html' %}
+{% load static %}
+{% block title %}Генератор квіза{% endblock %}
+{% block content %}<div id="root"></div>{% endblock %}
+{% block scripts %}<script type="module" src="{% static 'quiz/js/editor.js' %}"></script>{% endblock %}

@@ -1,0 +1,6 @@
+Django==6.1.2
+django-unfold==0.110.0
+pillow==13.0.0
+tzdata==2026.5
+waitress==3.0.2
+whitenoise==6.12.0

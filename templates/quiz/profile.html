@@ -1,0 +1,61 @@
+{% extends 'base.html' %}
+{% block title %}Профіль{% endblock %}
+{% block content %}
+<main class="page">
+  <div class="page-head">
+    <h1>Мої квізи</h1>
+    <form method="post" action="{% url 'quiz_new' %}">
+      {% csrf_token %}
+      <button class="btn btn-primary" type="submit">Створити квіз</button>
+    </form>
+  </div>
+
+  {% if own %}
+    <div class="row-list">
+      {% for quiz in own %}
+        <div class="row-item">
+          <div class="row-info">
+            <div class="row-title">{{ quiz }}</div>
+            <div class="muted">Раундів: {{ quiz.num_rounds }}, питань: {{ quiz.num_questions }}</div>
+            {% if quiz.is_public and quiz.num_questions == 0 or quiz.is_public and not quiz.title %}
+              <div class="field-help">На головну не потрапить, поки не матиме назви й хоча б одного заповненого питання.</div>
+            {% endif %}
+            {% if quiz.tags.all %}
+              <div class="tag-list">
+                {% for tag in quiz.tags.all %}<span class="tag tag-small">#{{ tag.name }}</span>{% endfor %}
+              </div>
+            {% endif %}
+          </div>
+          <div class="row-actions">
+            <form class="visibility-switch" method="post" action="{% url 'quiz_visibility' quiz.pk %}"
+                  role="group" aria-label="Доступ до квіза">
+              {% csrf_token %}
+              <button type="submit" name="is_public" value="1" aria-pressed="{{ quiz.is_public|yesno:'true,false' }}"
+                      {% if quiz.is_public %}class="is-active"{% endif %}>Публічний</button>
+              <button type="submit" name="is_public" value="0" aria-pressed="{{ quiz.is_public|yesno:'false,true' }}"
+                      {% if not quiz.is_public %}class="is-active"{% endif %}>Приватний</button>
+            </form>
+            <a class="btn btn-primary" href="{% url 'room_new' quiz.pk %}">Створити кімнату</a>
+            <a class="btn" href="{% url 'quiz_edit' quiz.pk %}">Редагувати</a>
+            <form method="post" action="{% url 'quiz_delete' quiz.pk %}"
+                  onsubmit="return confirm('Видалити цей квіз? Вже створені кімнати продовжать працювати.')">
+              {% csrf_token %}
+              <button class="btn btn-ghost" type="submit">Видалити</button>
+            </form>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty">Квізів ще немає. Натисни «Створити квіз», додай теми й питання.</div>
+  {% endif %}
+
+  <h2 class="section-title">Нікнейм і соцмережі</h2>
+  <form class="card profile-form" method="post">
+    {% csrf_token %}
+    <p class="field-help">Соцмережі видно на твоїх публічних квізах на головній сторінці.</p>
+    {% include 'quiz/_form.html' %}
+    <button class="btn" type="submit">Зберегти профіль</button>
+  </form>
+</main>
+{% endblock %}

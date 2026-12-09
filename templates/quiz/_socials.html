@@ -1,0 +1,7 @@
+{% if links %}
+  <div class="socials">
+    {% for label, url in links %}
+      <a href="{{ url }}" target="_blank" rel="noopener noreferrer nofollow ugc">{{ label }}</a>
+    {% endfor %}
+  </div>
+{% endif %}

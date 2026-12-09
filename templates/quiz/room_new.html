@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block title %}Нова кімната{% endblock %}
+{% block content %}
+<main class="center-page">
+  <h1>Кімната для квіза</h1>
+  <p class="muted">{{ quiz }}</p>
+  <form class="card" method="post">
+    {% csrf_token %}
+    {% include 'quiz/_form.html' %}
+    <button class="btn btn-primary" type="submit">Створити кімнату</button>
+  </form>
+  <a href="{% if quiz.author_id == user.pk %}{% url 'profile' %}{% else %}{% url 'home' %}{% endif %}">Назад до квізів</a>
+</main>
+<script>
+  // Публічній грі пароль не потрібен, тому поле ховається
+  const publicGame = document.querySelector('[name=is_public]');
+  const password = document.querySelector('[name=password]');
+  const passwordLabel = password.closest('label');
+  const passwordHelp = passwordLabel.nextElementSibling;
+  function syncPassword() {
+    passwordLabel.hidden = publicGame.checked;
+    passwordHelp.hidden = publicGame.checked;
+  }
+  publicGame.addEventListener('change', syncPassword);
+  syncPassword();
+</script>
+{% endblock %}

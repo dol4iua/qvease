@@ -1,0 +1,29 @@
+{% extends 'base.html' %}
+{% block title %}Публічні ігри{% endblock %}
+{% block content %}
+<main class="page">
+  <div class="page-head">
+    <div>
+      <h1>Публічні ігри</h1>
+      <p class="muted page-lead">Заходь без пароля: потрібен лише нікнейм.</p>
+    </div>
+    <a class="btn" href="{% url 'public_games' %}">Оновити список</a>
+  </div>
+  {% if games %}
+    <div class="row-list">
+      {% for game in games %}{% include 'quiz/_game_card.html' %}{% endfor %}
+    </div>
+    {% if page.has_other_pages %}
+      <nav class="pagination" aria-label="Сторінки">
+        {% if page.has_previous %}<a class="btn" href="?page={{ page.previous_page_number }}">← Назад</a>{% endif %}
+        <span class="muted">{{ page.number }} з {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a class="btn" href="?page={{ page.next_page_number }}">Далі →</a>{% endif %}
+      </nav>
+    {% endif %}
+  {% else %}
+    <div class="empty">
+      Зараз публічних ігор немає. Обери квіз на <a href="{% url 'home' %}">головній</a>, натисни «Створити кімнату» й постав позначку «Публічна гра».
+    </div>
+  {% endif %}
+</main>
+{% endblock %}

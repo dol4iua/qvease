@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block title %}Мої кімнати{% endblock %}
+{% block content %}
+<main class="page">
+  <div class="page-head"><h1>Мої кімнати</h1></div>
+  {% if rooms %}
+    <div class="row-list">
+      {% for room in rooms %}
+        <div class="row-item">
+          <div class="row-info">
+            <div class="row-title">{{ room.title }} · <span class="room-code">{{ room.code }}</span></div>
+            <div class="muted">
+              {% if room.is_public %}Публічна · {% endif %}Гравців: {{ room.players }} із {{ room.max_players }}{% if room.finished %} · гру завершено{% endif %}
+            </div>
+          </div>
+          <div class="row-actions">
+            <a class="btn btn-primary" href="{% url 'host' room.code %}">Відкрити як ведучий</a>
+            <form method="post" action="{% url 'room_delete' room.code %}"
+                  onsubmit="return confirm('Видалити кімнату разом із результатами гри?')">
+              {% csrf_token %}
+              <button class="btn btn-ghost" type="submit">Видалити</button>
+            </form>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty">Кімнат ще немає. Обери квіз на головній або відкрий «Профіль» і натисни «Створити кімнату».</div>
+  {% endif %}
+</main>
+{% endblock %}

@@ -1,0 +1,1004 @@
+"""Правила гри: хто коли може натиснути кнопку, як іде текст і відео, як змінюються бали. Без Django і без потоків."""
+import math
+import re
+import secrets
+import statistics
+import time
+from dataclasses import asdict, dataclass, field
+
+CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
+MAX_PLAYERS_LIMIT = 50
+MAX_NAME_LENGTH = 20
+MAX_SCORE = 100_000_000
+MAX_CHAT_LENGTH = 300
+CHAT_HISTORY = 200
+MIN_SPEED = 1
+MAX_SPEED = 100
+DEFAULT_SPEED = 20  # символів за секунду
+MAX_ANSWER_SECONDS = 300
+DEFAULT_ANSWER_SECONDS = 20  # 0 вимикає таймер
+# Після першого натискання сервер ще стільки чекає на натискання гравців із більшим пінгом.
+# Поправка не більша за вікно: натискання, що прийшло вже після вікна, не може перемогти чесно.
+BUZZ_WINDOW_SECONDS = 0.25
+MAX_PING_COMPENSATION = BUZZ_WINDOW_SECONDS
+LATENCY_SAMPLES = 7
+# Годинники звірені неідеально, тому час із браузера може бути трохи пізнішим за прихід на сервер
+CLOCK_TOLERANCE_SECONDS = 0.05
+MAX_REACTION_MS = 600_000
+HOST_NAME = 'Ведучий'
+# Питання, що грають самі: їхній годинник іде в секундах, а довжину файлу сервер не знає
+PLAYING_KINDS = ('video', 'audio')
+# Скільки найдовше чекати, поки всі гравці завантажать картинку, відео чи звук питання.
+# Далі питання відкривається для всіх, щоб один повільний інтернет не зупиняв гру
+LOAD_WAIT_SECONDS = 5
+FINAL_KEY = 'final'
+FINAL_HISTORY_NOTE = 'супер гра'
+MAX_MULTIPLIER = 1000
+MIN_MULTIPLIER = 1 / MAX_MULTIPLIER
+
+
+class GameError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+@dataclass
+class Player:
+    name: str
+    id: str = field(default_factory=lambda: secrets.token_hex(16))
+    token: str = field(default_factory=lambda: secrets.token_hex(16))
+    score: int = 0
+    connections: int = 0
+    # Зареєстрований гравець повертається в кімнату зі своїм рахунком навіть з іншого пристрою
+    user_id: int | None = None
+    # Останні заміри пінгу в секундах. Живуть лише в памʼяті: після перезапуску пінг вимірюється заново
+    latency_samples: list = field(default_factory=list)
+    # Заміри годинника браузера: [пінг, різниця з годинником сервера]
+    clock_samples: list = field(default_factory=list)
+
+
+@dataclass
+class Current:
+    t: int
+    q: int
+    phase: str = 'open'  # open: кнопки відкриті, buzzed: хтось відповідає, revealed: відповідь показано
+    buzzer: str | None = None
+    locked_out: list = field(default_factory=list)
+    last: dict | None = None
+    # Скільки вже показано: символів для тексту, секунд для відео. Поки йде показ, running_since — час старту
+    shown: float = 0
+    running_since: float | None = None
+    # Ведучий зупинив гру: текст, відео й таймер стоять, кнопка закрита
+    paused: bool = False
+    # Секунд на таймері. Поки гравець відповідає, timer_since — час старту, інакше відлік залежить від показу
+    timer_left: float = DEFAULT_ANSWER_SECONDS
+    timer_since: float | None = None
+    # Вікно натискань: хто встиг натиснути й коли натискання прийшло на сервер
+    pressed: list = field(default_factory=list)
+    window_ends: float | None = None
+    # Гравці, чий браузер ще завантажує файл питання. Поки список не порожній, показ і кнопка стоять
+    loading: list = field(default_factory=list)
+    loading_until: float | None = None
+
+
+@dataclass
+class Final:
+    """Супер гра: ставки наосліп, потім питання, письмові відповіді й оцінка ведучого по одній."""
+    players: list  # хто грає: гравці, у яких на старті супер гри було більше нуля балів
+    phase: str = 'bets'  # bets: ставки, question: питання й відповіді, judging: ведучий оцінює, done: усе оцінено
+    bets: dict = field(default_factory=dict)
+    answers: dict = field(default_factory=dict)
+    results: dict = field(default_factory=dict)  # id гравця: чи правильна відповідь
+    order: list = field(default_factory=list)  # у якому порядку ведучий оцінює відповіді
+    deadline: float | None = None
+    loading: list = field(default_factory=list)
+    loading_until: float | None = None
+    started_at: float | None = None  # коли гравці побачили питання: від цього грає відео чи звук
+
+
+@dataclass
+class Room:
+    code: str
+    title: str
+    rounds: list
+    max_players: int = MAX_PLAYERS_LIMIT
+    speed: int = DEFAULT_SPEED
+    answer_seconds: int = DEFAULT_ANSWER_SECONDS
+    is_public: bool = False
+    round_index: int = 0
+    players: list = field(default_factory=list)
+    used: list = field(default_factory=list)
+    current: Current | None = None
+    finished: bool = False
+    chat: list = field(default_factory=list)
+    next_chat_id: int = 1
+    final_question: dict | None = None
+    final: Final | None = None
+    # Ведучий може помножити бали всіх питань, наприклад подвоїти їх у другому раунді. 1 — бали як у квізі
+    multiplier: float = 1
+
+
+def generate_code(is_taken):
+    while True:
+        code = ''.join(secrets.choice(CODE_ALPHABET) for _ in range(6))
+        if not is_taken(code):
+            return code
+
+
+def _is_filled(question):
+    return bool(question['media'] if question['kind'] != 'text' else question['text'].strip())
+
+
+def create_room(title, rounds, code, max_players=MAX_PLAYERS_LIMIT, speed=DEFAULT_SPEED, is_public=False,
+                answer_seconds=DEFAULT_ANSWER_SECONDS, final=None):
+    """rounds: [{'name', 'themes': [{'name', 'questions': [{'points', 'kind', 'text', 'answer', 'media', 'answer_media'}]}]}]
+
+    final: супер питання {'theme', 'kind', 'text', 'answer', 'media', 'answer_media'} або None
+    """
+    playable = []
+    for round_ in rounds:
+        themes = [
+            {'name': theme['name'], 'questions': [q for q in theme['questions'] if _is_filled(q)]}
+            for theme in round_['themes']
+        ]
+        themes = [theme for theme in themes if theme['questions']]
+        if themes:
+            playable.append({'name': round_['name'], 'themes': themes})
+    if not playable:
+        raise GameError('У квізі немає жодного заповненого питання')
+    return Room(code=code, title=title, rounds=playable, max_players=max_players, speed=_clean_speed(speed),
+                is_public=is_public, answer_seconds=_clean_answer_seconds(answer_seconds),
+                final_question=final if final and _is_filled(final) else None)
+
+
+def points_of(room, question):
+    """Бали питання з урахуванням множника ведучого."""
+    return round(question['points'] * room.multiplier)
+
+
+def _multiply(room, value):
+    """Множники накопичуються: двічі по 2 дає 4. Повернення до балів квізу — множник 1."""
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise GameError('Множник має бути числом більше нуля')
+    multiplier = round(room.multiplier * value, 4)
+    if not MIN_MULTIPLIER <= multiplier <= MAX_MULTIPLIER:
+        raise GameError(f'Разом бали можна змінити щонайбільше в {MAX_MULTIPLIER:g} раз')
+    room.multiplier = multiplier
+
+
+def _clean_answer_seconds(seconds):
+    if type(seconds) is not int or not 0 <= seconds <= MAX_ANSWER_SECONDS:
+        raise GameError('Некоректний час на відповідь')
+    return seconds
+
+
+def _clean_speed(speed):
+    if type(speed) is not int or not MIN_SPEED <= speed <= MAX_SPEED:
+        raise GameError(f'Швидкість має бути від {MIN_SPEED} до {MAX_SPEED} символів за секунду')
+    return speed
+
+
+def add_player(room, raw_name, user_id=None):
+    name = str(raw_name or '').strip()[:MAX_NAME_LENGTH]
+    if not name:
+        raise GameError('Вкажи нікнейм')
+    # У чаті ведучий підписаний цим словом, тож гравець не може видавати себе за нього
+    if name.lower() == HOST_NAME.lower():
+        raise GameError('Цей нікнейм не можна використати', 409)
+    if len(room.players) >= room.max_players:
+        raise GameError('Кімната вже заповнена', 409)
+    if any(p.name.lower() == name.lower() for p in room.players):
+        raise GameError('Такий нікнейм уже зайнятий у цій кімнаті', 409)
+    player = Player(name=name, user_id=user_id)
+    room.players.append(player)
+    return player
+
+
+def find_by_user(room, user_id):
+    return next((player for player in room.players if player.user_id == user_id), None)
+
+
+def find_player(room, player_id):
+    for player in room.players:
+        if player.id == player_id:
+            return player
+    raise GameError('Гравця не знайдено', 404)
+
+
+def find_by_token(room, token):
+    for player in room.players:
+        if token and secrets.compare_digest(player.token, str(token)):
+            return player
+    return None
+
+
+def current_round(room):
+    return room.rounds[room.round_index]
+
+
+def current_question(room):
+    return current_round(room)['themes'][room.current.t]['questions'][room.current.q]
+
+
+def _used_key(room, t, q):
+    return f'{room.round_index}-{t}-{q}'
+
+
+def _rate(room, question):
+    if question['kind'] == 'text':
+        return room.speed
+    return 1 if question['kind'] in PLAYING_KINDS else 0
+
+
+def _limit(question):
+    return len(question['text']) if question['kind'] == 'text' else float('inf')
+
+
+def shown_amount(room, now):
+    """Символів тексту або секунд відео, показаних на цю мить."""
+    cur = room.current
+    question = current_question(room)
+    amount = cur.shown
+    if cur.running_since is not None:
+        amount += (now - cur.running_since) * _rate(room, question)
+    return min(amount, _limit(question))
+
+
+def is_revealing(room, now):
+    """Чи ще зʼявляється текст, тобто чи треба надсилати гравцям нові символи."""
+    if not room.current or room.current.running_since is None:
+        return False
+    question = current_question(room)
+    return question['kind'] == 'text' and shown_amount(room, now) < len(question['text'])
+
+
+def _timer_start(room):
+    """Коли таймер почав або почне рахувати. None, якщо він зараз стоїть."""
+    cur = room.current
+    if cur.phase == 'buzzed':
+        return cur.timer_since
+    if cur.running_since is None:
+        return None
+    question = current_question(room)
+    if question['kind'] == 'text':
+        # Поки текст зʼявляється, людина ще читає питання, тому час не йде
+        return cur.running_since + max(0, len(question['text']) - cur.shown) / room.speed
+    return cur.running_since
+
+
+def timer_left(room, now):
+    """Секунд до кінця або None, якщо таймера немає. Довжину ролика сервер не знає, тому до натискання його немає."""
+    cur = room.current
+    if not room.answer_seconds or cur is None or cur.phase == 'revealed':
+        return None
+    if cur.phase == 'open' and current_question(room)['kind'] in PLAYING_KINDS:
+        return None
+    start = _timer_start(room)
+    elapsed = 0 if start is None else max(0, now - start)
+    return max(0, cur.timer_left - elapsed)
+
+
+def _pause(room, now):
+    cur = room.current
+    left = timer_left(room, now)
+    if left is not None:
+        cur.timer_left = left
+    cur.shown = shown_amount(room, now)
+    cur.running_since = None
+    cur.timer_since = None
+
+
+def _resume(room, now):
+    # Поки файл питання завантажується, показ не починається навіть після паузи
+    if not room.current.loading:
+        room.current.running_since = now
+
+
+def _waiting_for_media(room, question, ids):
+    """Хто з цих гравців зараз онлайн і має спершу завантажити файл питання."""
+    if question['kind'] == 'text' or not question['media']:
+        return []
+    online = {player.id for player in room.players if player.connections > 0}
+    return [player_id for player_id in ids if player_id in online]
+
+
+def _finish_loading(room, target, now):
+    target.loading = []
+    target.loading_until = None
+    if target is room.final:
+        _start_final_question(room, now)
+    elif not target.paused:
+        target.running_since = now
+
+
+def mark_loaded(room, player, key, now=None):
+    """Браузер гравця завантажив файл питання. True, якщо стан гри змінився."""
+    now = time.time() if now is None else now
+    if key == FINAL_KEY:
+        target = room.final if room.final and room.final.phase == 'question' else None
+    else:
+        cur = room.current
+        target = cur if cur and _used_key(room, cur.t, cur.q) == key else None
+    if target is None or player.id not in target.loading:
+        return False
+    target.loading.remove(player.id)
+    if not target.loading:
+        _finish_loading(room, target, now)
+    return True
+
+
+def advance(room, now):
+    """Строки, що минають без дій людей: очікування завантаження й час супер гри. True, якщо щось змінилося."""
+    changed = False
+    for target in (room.current, room.final):
+        if target and target.loading and now >= target.loading_until:
+            _finish_loading(room, target, now)
+            changed = True
+    final = room.final
+    if final and final.phase in ('bets', 'question') and final.deadline is not None and now >= final.deadline:
+        _final_next(room, now)
+        changed = True
+    return changed
+
+
+def next_deadline(room):
+    """Найближча мить, коли гра зміниться сама. Потоки подій прокидаються до неї."""
+    times = []
+    if room.current:
+        times += [room.current.window_ends, room.current.loading_until if room.current.loading else None]
+    if room.final:
+        times.append(room.final.loading_until if room.final.loading else None)
+        if room.final.phase in ('bets', 'question'):
+            times.append(room.final.deadline)
+    times = [moment for moment in times if moment is not None]
+    return min(times) if times else None
+
+
+def _restart_timer(room, now):
+    cur = room.current
+    if cur.phase == 'open' and cur.running_since is not None:
+        _pause(room, now)
+        _resume(room, now)
+    if cur.phase == 'buzzed' and not cur.paused:
+        cur.timer_since = now
+    cur.timer_left = room.answer_seconds
+
+
+def _reopen(room, now):
+    """Кнопка знову відкрита для інших. Пауза ведучого лишається, поки він сам її не зніме."""
+    cur = room.current
+    cur.buzzer = None
+    cur.phase = 'open'
+    cur.timer_since = None
+    cur.timer_left = room.answer_seconds
+    if not cur.paused:
+        _resume(room, now)
+
+
+def _add_history(room, player, delta, text, now):
+    room.chat.append({
+        'id': room.next_chat_id, 'name': player.name, 'role': 'score', 'text': text, 'isAnswer': False,
+        'delta': delta, 'time': now,
+    })
+    room.next_chat_id += 1
+    del room.chat[:-CHAT_HISTORY]
+
+
+def _add_buzz_log(room, presses, now):
+    room.chat.append({
+        'id': room.next_chat_id, 'name': presses[0]['name'], 'role': 'buzz', 'text': '', 'isAnswer': False,
+        'presses': presses, 'time': now,
+    })
+    room.next_chat_id += 1
+    del room.chat[:-CHAT_HISTORY]
+
+
+def _show_everything(room, now):
+    room.current.loading = []
+    room.current.loading_until = None
+    _pause(room, now)
+    room.current.paused = False
+    question = current_question(room)
+    if question['kind'] == 'text':
+        room.current.shown = len(question['text'])
+
+
+def _require_phase(room, phase):
+    if not room.current or room.current.phase != phase:
+        raise GameError('Зараз цю дію виконати не можна', 409)
+    return room.current
+
+
+def record_latency(player, seconds):
+    player.latency_samples.append(seconds)
+    del player.latency_samples[:-LATENCY_SAMPLES]
+
+
+def ping_of(player):
+    """Медіана, щоб один випадковий стрибок мережі не вирішував, хто відповідає."""
+    return statistics.median(player.latency_samples) if player.latency_samples else 0
+
+
+def _is_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def record_clock(player, client_time, sent_at, rtt):
+    """Браузер запамʼятав свій час, коли отримав замір. На сервері тоді було приблизно sent_at + половина пінгу."""
+    if _is_number(client_time):
+        player.clock_samples.append([rtt, client_time - (sent_at + rtt / 2)])
+        del player.clock_samples[:-LATENCY_SAMPLES]
+
+
+def clock_offset(player):
+    """Найточніший замір той, що пройшов найшвидше: у нього найменша похибка."""
+    return min(player.clock_samples)[1] if player.clock_samples else None
+
+
+def _trusted_press_time(room, player, client_time, now):
+    """Час натискання за годинником сервера або None, якщо браузеру тут вірити не можна.
+
+    Гравець керує своїм браузером, тому час приймається лише в межах поправки. У публічній грі зайти може будь-хто,
+    тож там браузеру не віримо взагалі.
+    """
+    offset = clock_offset(player)
+    if room.is_public or offset is None or not _is_number(client_time):
+        return None
+    claimed = client_time - offset
+    if not now - MAX_PING_COMPENSATION <= claimed <= now + CLOCK_TOLERANCE_SECONDS:
+        return None
+    return min(claimed, now)
+
+
+def _press(room, player, now, client_time, reaction_ms):
+    trusted = _trusted_press_time(room, player, client_time, now)
+    valid_reaction = trusted is not None and _is_number(reaction_ms) and 0 <= reaction_ms <= MAX_REACTION_MS
+    return {'id': player.id, 'at': now, 'claimed': trusted, 'reactionMs': round(reaction_ms) if valid_reaction else None}
+
+
+def buzz(room, player, now=None, client_time=None, reaction_ms=None):
+    now = time.time() if now is None else now
+    if room.finished:
+        raise GameError('Гру завершено', 409)
+    settle_buzz(room, now)
+    cur = _require_phase(room, 'open')
+    if player.id in cur.locked_out:
+        raise GameError('Твоя спроба на це питання вже використана', 409)
+    if cur.paused:
+        raise GameError('Ведучий поставив гру на паузу', 409)
+    if cur.loading:
+        raise GameError('Питання ще завантажується', 409)
+    if cur.window_ends is not None:
+        if all(press['id'] != player.id for press in cur.pressed):
+            cur.pressed.append(_press(room, player, now, client_time, reaction_ms))
+        return
+    if timer_left(room, now) == 0:
+        raise GameError('Час на відповідь вийшов', 409)
+    # Поки гравець відповідає, текст і відео стоять, щоб решта не отримала підказку
+    _pause(room, now)
+    cur.pressed = [_press(room, player, now, client_time, reaction_ms)]
+    cur.window_ends = now + BUZZ_WINDOW_SECONDS
+
+
+def settle_buzz(room, now, force=False):
+    """Закриває вікно натискань і обирає того, хто натиснув раніше з поправкою на пінг. True, якщо щось змінилося."""
+    cur = room.current
+    if not cur or cur.window_ends is None or (not force and now < cur.window_ends):
+        return False
+
+    def pressed_at(press):
+        # Гравець бачить питання із запізненням і його натискання йде із запізненням: разом це цілий пінг.
+        # Точний час із браузера вже прибрав шлях натискання, тому лишається половина пінгу
+        ping = ping_of(find_player(room, press['id']))
+        earliest = press['at'] - MAX_PING_COMPENSATION
+        if press['claimed'] is None:
+            return press['at'] - min(ping, MAX_PING_COMPENSATION)
+        return max(press['claimed'] - ping / 2, earliest)
+
+    order = sorted(cur.pressed, key=pressed_at)
+    presses = []
+    for press in order:
+        player = find_player(room, press['id'])
+        presses.append({
+            'name': player.name,
+            'gapMs': round((pressed_at(press) - pressed_at(order[0])) * 1000),
+            'pingMs': round(ping_of(player) * 1000) if player.latency_samples else None,
+            # Скільки натискання йшло до сервера за даними браузера: велике число теж видно всім
+            'travelMs': None if press['claimed'] is None else round((press['at'] - press['claimed']) * 1000),
+            'reactionMs': press['reactionMs'],
+        })
+    _add_buzz_log(room, presses, now)
+    cur.buzzer = order[0]['id']
+    cur.pressed = []
+    cur.window_ends = None
+    cur.phase = 'buzzed'
+    cur.timer_left = room.answer_seconds
+    cur.timer_since = now
+    return True
+
+
+def add_chat(room, name, role, raw_text, player_id=None):
+    text = str(raw_text or '').strip()[:MAX_CHAT_LENGTH]
+    if not text:
+        raise GameError('Порожнє повідомлення')
+    is_answer = bool(player_id and room.current and room.current.buzzer == player_id)
+    room.chat.append({'id': room.next_chat_id, 'name': name, 'role': role, 'text': text, 'isAnswer': is_answer})
+    room.next_chat_id += 1
+    del room.chat[:-CHAT_HISTORY]
+
+
+def _final_deadline(room, now):
+    room.final.deadline = now + room.answer_seconds if room.answer_seconds else None
+
+
+def _start_final_question(room, now):
+    room.final.started_at = now
+    _final_deadline(room, now)
+
+
+def _final_check(room, now):
+    """Переходить далі, щойно всі гравці зробили свій крок, не чекаючи кінця часу."""
+    final = room.final
+    if final.phase == 'bets' and all(p in final.bets for p in final.players):
+        _final_next(room, now)
+    elif (final.phase == 'question' and final.started_at is not None
+          and all(p in final.answers for p in final.players)):
+        _final_next(room, now)
+    elif final.phase == 'judging' and all(p in final.results for p in final.order):
+        final.phase = 'done'
+
+
+def _final_next(room, now):
+    final = room.final
+    if final.phase == 'bets':
+        # Хто не встиг поставити, грає зі ставкою 0
+        for player_id in final.players:
+            final.bets.setdefault(player_id, 0)
+        final.phase = 'question'
+        final.deadline = None
+        final.loading = _waiting_for_media(room, room.final_question, final.players)
+        if final.loading:
+            final.loading_until = now + LOAD_WAIT_SECONDS
+        else:
+            _start_final_question(room, now)
+    elif final.phase == 'question':
+        if final.loading:
+            _finish_loading(room, final, now)
+            return
+        final.phase = 'judging'
+        final.deadline = None
+        # Як у телегрі: першими оцінюються ті, у кого менше балів, найцікавіше лишається наприкінці
+        scores = {player.id: player.score for player in room.players}
+        final.order = sorted(final.players, key=lambda player_id: scores.get(player_id, 0))
+    else:
+        raise GameError('Зараз цю дію виконати не можна', 409)
+    _final_check(room, now)
+
+
+def _require_final(room, *phases):
+    if not room.final or room.final.phase not in phases:
+        raise GameError('Зараз цю дію виконати не можна', 409)
+    return room.final
+
+
+def final_bet(room, player, amount, now=None):
+    now = time.time() if now is None else now
+    advance(room, now)
+    final = _require_final(room, 'bets')
+    if player.id not in final.players:
+        raise GameError('Ставки роблять гравці, у яких більше нуля балів', 409)
+    if player.id in final.bets:
+        raise GameError('Ставку вже зроблено', 409)
+    if type(amount) is not int or not 0 <= amount <= player.score:
+        raise GameError(f'Ставка має бути цілим числом від 0 до {player.score}')
+    final.bets[player.id] = amount
+    _final_check(room, now)
+
+
+def final_answer(room, player, raw_text, now=None):
+    """Відповідь можна змінювати, поки час не вийшов і не всі відповіли."""
+    now = time.time() if now is None else now
+    advance(room, now)
+    final = _require_final(room, 'question')
+    if player.id not in final.players:
+        raise GameError('Відповідають гравці, які робили ставку', 409)
+    if final.started_at is None:
+        raise GameError('Питання ще завантажується', 409)
+    text = str(raw_text or '').strip()[:MAX_CHAT_LENGTH]
+    if not text:
+        raise GameError('Напиши відповідь')
+    final.answers[player.id] = text
+    _final_check(room, now)
+
+
+def _final_judge(room, correct, now):
+    final = _require_final(room, 'judging')
+    if type(correct) is not bool:
+        raise GameError('Некоректна оцінка')
+    player_id = next(p for p in final.order if p not in final.results)
+    player = find_player(room, player_id)
+    bet = final.bets.get(player_id, 0)
+    delta = bet if correct else -bet
+    player.score += delta
+    final.results[player_id] = correct
+    _add_history(room, player, delta, FINAL_HISTORY_NOTE, now)
+    _final_check(room, now)
+
+
+def _final_drop(room, player_id, now):
+    final = room.final
+    was_loading = bool(final.loading)
+    for ids in (final.players, final.loading, final.order):
+        if player_id in ids:
+            ids.remove(player_id)
+    for values in (final.bets, final.answers, final.results):
+        values.pop(player_id, None)
+    if was_loading and not final.loading:
+        _finish_loading(room, final, now)
+    if final.phase != 'done':
+        _final_check(room, now)
+
+
+def host_action(room, action, now=None):
+    now = time.time() if now is None else now
+    kind = action.get('type')
+    settle_buzz(room, now, force=True)
+
+    advance(room, now)
+
+    if kind == 'open':
+        if room.finished or room.current:
+            raise GameError('Спочатку закрий поточне питання', 409)
+        if room.final:
+            raise GameError('Іде супер гра', 409)
+        t, q = action.get('t'), action.get('q')
+        themes = current_round(room)['themes']
+        valid = (
+            type(t) is int and type(q) is int
+            and 0 <= t < len(themes)
+            and 0 <= q < len(themes[t]['questions'])
+        )
+        if not valid:
+            raise GameError('Питання не знайдено', 404)
+        key = _used_key(room, t, q)
+        if key not in room.used:
+            room.used.append(key)
+        room.current = Current(t=t, q=q, running_since=now, timer_left=room.answer_seconds)
+        question = themes[t]['questions'][q]
+        room.current.loading = _waiting_for_media(room, question, [player.id for player in room.players])
+        if room.current.loading:
+            room.current.loading_until = now + LOAD_WAIT_SECONDS
+            room.current.running_since = None
+    elif kind == 'startNow':
+        # Ведучий не чекає гравців, у яких файл питання ще вантажиться
+        targets = [target for target in (room.current, room.final) if target and target.loading]
+        if not targets:
+            raise GameError('Ніхто не чекає завантаження', 409)
+        _finish_loading(room, targets[0], now)
+    elif kind == 'finalStart':
+        if not room.final_question:
+            raise GameError('У цьому квізі немає супер гри', 409)
+        if room.finished or room.current or room.final:
+            raise GameError('Спочатку закрий поточне питання', 409)
+        room.final = Final(players=[player.id for player in room.players if player.score > 0])
+        _final_deadline(room, now)
+        _final_check(room, now)
+    elif kind == 'finalNext':
+        _require_final(room, 'bets', 'question')
+        _final_next(room, now)
+    elif kind == 'finalJudge':
+        _final_judge(room, action.get('correct'), now)
+    elif kind == 'finalCancel':
+        # Після початку оцінювання бали вже змінюються, тому скасувати можна лише до нього
+        _require_final(room, 'bets', 'question')
+        room.final = None
+    elif kind in ('correct', 'wrong'):
+        cur = _require_phase(room, 'buzzed')
+        player = find_player(room, cur.buzzer)
+        points = points_of(room, current_question(room))
+        delta = points if kind == 'correct' else -points
+        player.score += delta
+        cur.last = {'name': player.name, 'delta': delta}
+        theme = current_round(room)['themes'][cur.t]['name']
+        _add_history(room, player, delta, f'{theme}, {points}', now)
+        if kind == 'correct':
+            cur.buzzer = None
+            _show_everything(room, now)
+            cur.phase = 'revealed'
+        else:
+            cur.locked_out.append(player.id)
+            _reopen(room, now)
+    elif kind == 'pass':
+        _require_phase(room, 'buzzed')
+        _reopen(room, now)
+    elif kind == 'reveal':
+        if not room.current:
+            raise GameError('Немає відкритого питання', 409)
+        _show_everything(room, now)
+        room.current.buzzer = None
+        room.current.phase = 'revealed'
+    elif kind == 'showText':
+        cur = _require_phase(room, 'open')
+        question = current_question(room)
+        if question['kind'] == 'text':
+            left = timer_left(room, now)
+            if left is not None:
+                cur.timer_left = left
+            cur.shown = len(question['text'])
+            if cur.running_since is not None:
+                cur.running_since = now
+    elif kind == 'pause':
+        cur = room.current
+        if not cur or cur.phase == 'revealed':
+            raise GameError('Зараз паузу поставити не можна', 409)
+        if action.get('paused') is True and not cur.paused:
+            _pause(room, now)
+            cur.paused = True
+        elif action.get('paused') is False and cur.paused:
+            cur.paused = False
+            if cur.phase == 'buzzed':
+                cur.timer_since = now
+            else:
+                _resume(room, now)
+    elif kind == 'restartTimer':
+        if not room.current or room.current.phase == 'revealed':
+            raise GameError('Немає питання, для якого йде час', 409)
+        _restart_timer(room, now)
+    elif kind == 'setAnswerSeconds':
+        room.answer_seconds = _clean_answer_seconds(action.get('seconds'))
+        if room.current and room.current.phase != 'revealed':
+            _restart_timer(room, now)
+    elif kind == 'multiplyPoints':
+        _multiply(room, action.get('value'))
+    elif kind == 'resetPoints':
+        room.multiplier = 1
+    elif kind == 'close':
+        room.current = None
+    elif kind == 'setSpeed':
+        speed = _clean_speed(action.get('speed'))
+        if room.current and room.current.running_since is not None:
+            _pause(room, now)
+            room.speed = speed
+            _resume(room, now)
+        else:
+            room.speed = speed
+    elif kind == 'round':
+        index = action.get('index')
+        if room.current:
+            raise GameError('Спочатку закрий поточне питання', 409)
+        if type(index) is not int or not 0 <= index < len(room.rounds):
+            raise GameError('Раунд не знайдено', 404)
+        room.round_index = index
+    elif kind == 'setScore':
+        score = action.get('score')
+        if type(score) is not int or abs(score) > MAX_SCORE:
+            raise GameError('Бали мають бути цілим числом')
+        player = find_player(room, action.get('playerId'))
+        if score != player.score:
+            _add_history(room, player, score - player.score, 'зміна ведучим', now)
+        player.score = score
+    elif kind == 'kick':
+        player = find_player(room, action.get('playerId'))
+        room.players.remove(player)
+        if room.current:
+            if player.id in room.current.locked_out:
+                room.current.locked_out.remove(player.id)
+            if player.id in room.current.loading:
+                room.current.loading.remove(player.id)
+                if not room.current.loading:
+                    _finish_loading(room, room.current, now)
+            if room.current.buzzer == player.id:
+                _reopen(room, now)
+        if room.final:
+            _final_drop(room, player.id, now)
+    elif kind == 'finish':
+        room.current = None
+        room.finished = True
+    elif kind == 'resume':
+        room.finished = False
+    else:
+        raise GameError('Невідома дія')
+
+
+_HIDDEN_LETTER = re.compile(r'[^\s\-–—/]')
+VIDEO_EXTENSIONS = ('.mp4', '.webm')
+AUDIO_EXTENSIONS = ('.mp3', '.m4a', '.ogg', '.wav', '.flac')
+
+
+def _media_kind(path):
+    if path.endswith(VIDEO_EXTENSIONS):
+        return 'video'
+    return 'audio' if path.endswith(AUDIO_EXTENSIONS) else 'image'
+
+
+def _current_view(room, role, player_id, now):
+    cur = room.current
+    question = current_question(room)
+    is_host = role == 'host'
+    shown = shown_amount(room, now)
+    kind = question['kind']
+    # Ще не показаний текст не надсилається взагалі, інакше його видно в інструментах браузера
+    visible_text = question['text'][:int(shown)] if kind == 'text' else question['text']
+    # Підпис до картинки чи відео гравці побачать разом із файлом, коли його завантажать усі
+    if cur.loading and not is_host:
+        visible_text = ''
+    hidden_text = question['text'][int(shown):] if kind == 'text' else ''
+    left = timer_left(room, now)
+    start = _timer_start(room)
+    view = {
+        't': cur.t,
+        'q': cur.q,
+        'theme': current_round(room)['themes'][cur.t]['name'],
+        'points': points_of(room, question),
+        'kind': kind,
+        'text': visible_text,
+        # Невидима заглушка з тими самими розривами рядків, щоб показані літери не зсувалися
+        'textMask': _HIDDEN_LETTER.sub('н', hidden_text),
+        'textLength': len(question['text']),
+        'media': question['media'],
+        'mediaTime': shown if kind in PLAYING_KINDS else 0,
+        'playing': cur.running_since is not None,
+        'paused': cur.paused,
+        # Чи вже натиснув цей гравець, поки сервер чекає на інших
+        'pressed': any(press['id'] == player_id for press in cur.pressed),
+        'timerLeft': left,
+        # Через скільки секунд таймер піде далі. None означає, що він стоїть
+        'timerStartsIn': None if start is None else max(0, start - now),
+        'phase': cur.phase,
+        'buzzer': cur.buzzer,
+        'lockedOut': list(cur.locked_out),
+        'last': cur.last,
+        'loadKey': _used_key(room, cur.t, cur.q),
+        'loading': bool(cur.loading),
+        'mustLoad': player_id in cur.loading,
+        'loadingNames': _names(room, cur.loading) if is_host else [],
+    }
+    # Адреса файлу теж секрет: гравець не отримує її, поки відповідь не показана. У старих кімнатах файлу немає
+    if is_host or cur.phase == 'revealed':
+        answer_media = question.get('answer_media', '')
+        view['answer'] = question['answer']
+        view['answerMedia'] = answer_media
+        view['answerMediaKind'] = _media_kind(answer_media)
+    return view
+
+
+def _names(room, ids):
+    names = {player.id: player.name for player in room.players}
+    return [names[player_id] for player_id in ids if player_id in names]
+
+
+def _final_view(room, role, player_id, now):
+    final = room.final
+    question = room.final_question
+    is_host = role == 'host'
+    me = next((player for player in room.players if player.id == player_id), None)
+    names = {player.id: player.name for player in room.players}
+    shown =final.phase != 'bets' and final.started_at is not None
+    current = next((p for p in final.order if p not in final.results), None) if final.phase == 'judging' else None
+
+    def visible(target_id):
+        # Чужі ставки й відповіді відкриваються лише тоді, коли ведучий доходить до них
+        return target_id in final.results or target_id == current or target_id == player_id
+
+    view = {
+        'phase': final.phase,
+        'theme': question['theme'],
+        'timerLeft': None if final.deadline is None else max(0, final.deadline - now),
+        'timerStartsIn': 0,
+        'isPlayer': player_id in final.players,
+        'maxBet': max(0, me.score) if me else 0,
+        'myBet': final.bets.get(player_id),
+        'myAnswer': final.answers.get(player_id),
+        'loading': bool(final.loading),
+        'mustLoad': player_id in final.loading,
+        'loadingNames': _names(room, final.loading) if is_host else [],
+        'loadKey': FINAL_KEY,
+        'current': current,
+        'participants': [
+            {
+                'id': pid,
+                'name': names.get(pid, ''),
+                'hasBet': pid in final.bets,
+                'hasAnswer': pid in final.answers,
+                'bet': final.bets.get(pid) if is_host or visible(pid) else None,
+                # Ведучий теж бачить відповіді по одній, у порядку оцінювання
+                'answer': final.answers.get(pid, '') if visible(pid) and final.phase != 'question' else None,
+                'result': final.results.get(pid),
+            }
+            for pid in final.players
+        ],
+    }
+    # Файл питання потрібен браузеру ще під час завантаження, а текст гравці отримують, коли питання показано
+    if is_host or final.phase != 'bets':
+        view['kind'] = question['kind']
+        view['media'] = question['media']
+    if is_host or shown:
+        view['text'] = question['text']
+    view['mediaTime'] = now - final.started_at if final.started_at is not None else 0
+    view['playing'] = final.phase == 'question' and final.started_at is not None
+    if is_host or final.phase == 'done':
+        view['answer'] = question['answer']
+        view['answerMedia'] = question['answer_media']
+        view['answerMediaKind'] = _media_kind(question['answer_media'])
+    return view
+
+
+def view_for(room, role, player_id=None, now=None):
+    now = time.time() if now is None else now
+    themes = current_round(room)['themes']
+    return {
+        'role': role,
+        'me': player_id,
+        'code': room.code,
+        'title': room.title,
+        'finished': room.finished,
+        'maxPlayers': room.max_players,
+        'isPublic': room.is_public,
+        'speed': room.speed,
+        'answerSeconds': room.answer_seconds,
+        'multiplier': room.multiplier,
+        'roundIndex': room.round_index,
+        'rounds': [
+            {
+                'name': round_['name'],
+                'left': sum(
+                    f'{r}-{t}-{q}' not in room.used
+                    for t, theme in enumerate(round_['themes'])
+                    for q in range(len(theme['questions']))
+                ),
+            }
+            for r, round_ in enumerate(room.rounds)
+        ],
+        'themes': [
+            {
+                'name': theme['name'],
+                'cells': [
+                    {'points': points_of(room, question), 'kind': question['kind'],
+                     'used': _used_key(room, t, q) in room.used}
+                    for q, question in enumerate(theme['questions'])
+                ],
+            }
+            for t, theme in enumerate(themes)
+        ],
+        'players': [
+            {'id': p.id, 'name': p.name, 'score': p.score, 'online': p.connections > 0}
+            for p in room.players
+        ],
+        'current': _current_view(room, role, player_id, now) if room.current else None,
+        'hasFinal': room.final_question is not None,
+        'final': _final_view(room, role, player_id, now) if room.final else None,
+    }
+
+
+def to_state(room):
+    state = asdict(room)
+    for player in state['players']:
+        del player['connections']
+        del player['latency_samples']
+        del player['clock_samples']
+    return state
+
+
+def from_state(state, now=None):
+    now = time.time() if now is None else now
+    data = dict(state)
+    data['players'] = [Player(**player) for player in state['players']]
+    current = state.get('current')
+    data['current'] = Current(**current) if current else None
+    final = state.get('final')
+    data['final'] = Final(**final) if final else None
+    room = Room(**data)
+    # Поки сервер не працював, показ стояв: годинник не має стрибнути вперед
+    if room.current and room.current.running_since is not None:
+        room.current.running_since = now
+    if room.current and room.current.timer_since is not None:
+        room.current.timer_since = now
+    # Строки починаються заново: гравці могли не встигнути через перезапуск
+    for target in (room.current, room.final):
+        if target and target.loading:
+            target.loading_until = now + LOAD_WAIT_SECONDS
+    if room.final and room.final.deadline is not None:
+        _final_deadline(room, now)
+    return room

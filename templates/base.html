@@ -1,0 +1,56 @@
+{% load static %}<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>{% block title %}Квіз{% endblock %}</title>
+  <link rel="icon" href="{% static 'quiz/favicon.svg' %}" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@700&display=swap">
+  <link rel="stylesheet" href="{% static 'quiz/style.css' %}">
+</head>
+<body>
+  {% block nav %}
+  {% with current=request.resolver_match.url_name %}
+  <header class="site-nav">
+    <a class="site-logo" href="{% url 'home' %}">
+      <span class="site-logo-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
+      </span>
+      <span class="site-logo-text">Квіз</span>
+    </a>
+    <nav class="site-tabs" aria-label="Розділи">
+      <a {% if current == 'home' %}class="is-active" aria-current="page"{% endif %} href="{% url 'home' %}">Огляд</a>
+      <a {% if current == 'public_games' %}class="is-active" aria-current="page"{% endif %} href="{% url 'public_games' %}">Публічні ігри</a>
+      {% if user.is_authenticated %}
+        <a {% if current == 'my_rooms' %}class="is-active" aria-current="page"{% endif %} href="{% url 'my_rooms' %}">Мої кімнати</a>
+        {% if user.is_staff %}<a href="{% url 'admin:index' %}">Адмінка</a>{% endif %}
+      {% endif %}
+    </nav>
+    <div class="site-user">
+      {% if user.is_authenticated %}
+        <form method="post" action="{% url 'quiz_new' %}">
+          {% csrf_token %}
+          <button class="btn btn-primary" type="submit">Створити квіз</button>
+        </form>
+        {% firstof user.profile.nickname user.get_username as nick %}
+        <a class="avatar{% if current == 'profile' %} is-active{% endif %}" href="{% url 'profile' %}" title="Профіль: {{ nick }}" aria-label="Профіль: {{ nick }}">{{ nick|slice:":2"|upper }}</a>
+        <form method="post" action="{% url 'logout' %}">
+          {% csrf_token %}
+          <button class="link-button" type="submit">Вийти</button>
+        </form>
+      {% else %}
+        <a class="btn btn-ghost" href="{% url 'login' %}">Увійти</a>
+        <a class="btn btn-primary" href="{% url 'signup' %}">Реєстрація</a>
+      {% endif %}
+    </div>
+  </header>
+  {% endwith %}
+  {% endblock %}
+  {% for message in messages %}<p class="flash">{{ message }}</p>{% endfor %}
+  {% block content %}{% endblock %}
+  {% block scripts %}{% endblock %}
+</body>
+</html>

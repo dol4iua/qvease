@@ -1,0 +1,53 @@
+# Квіз у Docker: сайт і окрема база PostgreSQL. Секрети й адреса сайту — у .env.docker
+# (створює docker-start.bat). Запуск: docker compose --env-file .env.docker up -d --build
+name: kvizi
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kvizi
+      POSTGRES_USER: kvizi
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задай POSTGRES_PASSWORD у .env.docker}
+    # Кожен відкритий екран гри тримає потік сервера, а потік може тримати зʼєднання з базою.
+    # Потоків до 128, тож стандартних 100 зʼєднань могло б забракнути
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kvizi -d kvizi"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Порт бази назовні не відкривається: до неї ходить лише контейнер сайту
+
+  web:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env.docker
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: kvizi
+      POSTGRES_USER: kvizi
+      DATA_DIR: /data
+    ports:
+      - "${KVIZI_PORT:-3100}:3000"
+    volumes:
+      - media:/data/media
+      - logs:/app/logs
+    healthcheck:
+      # Із HTTPS_ONLY сайт переадресовує на https, тому запит видає себе за той, що прийшов через Cloudflare
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen(u.Request('http://localhost:3000/', headers={'X-Forwarded-Proto': 'https'}), timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  db-data:
+  media:
+  logs:

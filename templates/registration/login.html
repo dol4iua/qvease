@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}Вхід{% endblock %}
+{% block content %}
+<main class="center-page">
+  <h1>Вхід</h1>
+  <form class="card" method="post">
+    {% csrf_token %}
+    <input type="hidden" name="next" value="{{ next }}">
+    {% include 'quiz/_form.html' %}
+    <button class="btn btn-primary" type="submit">Увійти</button>
+  </form>
+  <a href="{% url 'signup' %}">Ще немає акаунта? Зареєструйся</a>
+</main>
+{% endblock %}

@@ -1,0 +1,11 @@
+<article class="game-card">
+  <div class="game-card-info">
+    <div class="game-card-title"><span class="live-dot" aria-hidden="true"></span>{{ game.title }}</div>
+    <div class="muted">Ведучий: {{ game.host }} · гравців: {{ game.players }} із {{ game.max_players }}</div>
+  </div>
+  {% if game.full %}
+    <span class="tag tag-small">Заповнена</span>
+  {% else %}
+    <a class="btn btn-primary btn-small" href="{% url 'play' game.code %}">Приєднатися</a>
+  {% endif %}
+</article>
