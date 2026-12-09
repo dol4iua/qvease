@@ -99,6 +99,18 @@ docker compose --env-file .env.docker down
 
 Після змін у коді знову запусти `docker-start.bat`: він перезбере образ і застосує міграції. База, файли питань і журнали лежать у томах Docker `kvizi_db-data`, `kvizi_media` і `kvizi_logs` і переживають перезбирання. `down -v` стирає їх разом з усіма даними.
 
+## CI/CD на GitHub
+
+Після кожного push і pull request GitHub Actions (`.github/workflows/ci.yml`) перевіряє код на своїх серверах: тести на PostgreSQL, як у Docker, перевірку міграцій і збирання образу. Результат видно на вкладці **Actions** репозиторію.
+
+Викладка на сайт іде на цьому компʼютері, коли зміни потрапили в `main` і тести пройшли: `scripts/deploy.ps1` забирає код у теку сайту (лише перемотуванням вперед, власні зміни в теці зупиняють викладку), перезбирає контейнери й чекає, поки сайт стане здоровим. Щоб її ввімкнути:
+
+1. У репозиторії: Settings → Actions → Runners → **New self-hosted runner** → Windows. Виконай показані команди в окремій теці, наприклад `C:ctions-runner`. На питання про мітки додай `kvizi`. Запускай runner від свого користувача (`run.cmd`), бо йому потрібен Docker Desktop.
+2. Settings → Secrets and variables → Actions → Variables: `DEPLOY_ENABLED` = `true`, і `KVIZI_DIR`, якщо тека сайту не `E:\Kvizi`.
+3. Settings → Actions → General: **Require approval for all external contributors**. Репозиторій відкритий, і без цього чужий pull request міг би запустити свій код на твоєму компʼютері.
+
+Викласти вручну без GitHub: `powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1`.
+
 ## Безпека
 
 - Автор бачить і редагує лише власні квізи. Для квізів із позначкою «Доступний всім» і прикладів без автора будь-який користувач після входу може створити кімнату, але не редагувати їх. Ведучий такої кімнати бачить відповіді.

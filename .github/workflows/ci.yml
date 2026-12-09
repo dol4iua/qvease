@@ -1,0 +1,67 @@
+# Перевірка кожної зміни й викладка на сайт.
+# tests і docker працюють на серверах GitHub. deploy — на компʼютері з сайтом через self-hosted runner,
+# лише після push у main, коли тести пройшли, і лише якщо змінна репозиторію DEPLOY_ENABLED = true.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: kvizi
+          POSTGRES_USER: kvizi
+          POSTGRES_PASSWORD: kvizi-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kvizi -d kvizi"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Ключ і пароль лише для тестової бази в CI, справжніх секретів тут немає
+      SECRET_KEY: ci-only-not-a-real-secret
+      POSTGRES_HOST: localhost
+      POSTGRES_PASSWORD: kvizi-ci
+      DATA_DIR: /tmp/kvizi-data
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-docker.txt
+      - run: mkdir -p "$DATA_DIR/media"
+      - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
+      - run: python manage.py test quiz --noinput
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t kvizi-web .
+
+  deploy:
+    needs: [tests, docker]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, windows, kvizi]
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    env:
+      KVIZI_DIR: ${{ vars.KVIZI_DIR }}
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1

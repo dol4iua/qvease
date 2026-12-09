@@ -2636,6 +2636,46 @@ class StaticFilesTests(TestCase):
         self.assertEqual(second.status_code, 304)
 
 
+class CiCdFilesTests(TestCase):
+    def workflow(self):
+        return (settings.BASE_DIR / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+
+    def test_tests_run_on_postgres_like_in_docker(self):
+        workflow = self.workflow()
+        self.assertIn('image: postgres:18-alpine', workflow)
+        self.assertIn('POSTGRES_HOST: localhost', workflow)
+        self.assertIn('pip install -r requirements-docker.txt', workflow)
+        self.assertIn('python manage.py test quiz --noinput', workflow)
+        self.assertIn('makemigrations --check', workflow)
+
+    def test_deploy_only_after_tests_from_main(self):
+        # Репозиторій відкритий: чужі pull request не мають доходити до компʼютера з сайтом
+        workflow = self.workflow()
+        deploy = workflow[workflow.index('\n  deploy:'):]
+        self.assertIn('needs: [tests, docker]', deploy)
+        self.assertIn("github.event_name == 'push'", deploy)
+        self.assertIn("github.ref == 'refs/heads/main'", deploy)
+        self.assertIn("vars.DEPLOY_ENABLED == 'true'", deploy)
+        self.assertIn('runs-on: [self-hosted, windows, kvizi]', deploy)
+        self.assertIn('permissions:\n  contents: read', workflow)
+
+    def test_workflow_has_no_real_secrets(self):
+        workflow = self.workflow()
+        self.assertNotIn('.env.docker', workflow.split('deploy:')[0])
+        self.assertIn('SECRET_KEY: ci-only-not-a-real-secret', workflow)
+
+    def test_deploy_script_never_overwrites_local_changes(self):
+        content = (settings.BASE_DIR / 'scripts' / 'deploy.ps1').read_bytes()
+        # PowerShell 5.1 читає .ps1 без BOM як ANSI, і кирилиця ламається
+        self.assertTrue(content.startswith(codecs.BOM_UTF8))
+        self.assertEqual(content.count(b'\n'), content.count(b'\r\n'))
+        text = content.decode('utf-8-sig')
+        self.assertIn('git merge --ff-only origin/main', text)
+        self.assertNotIn('reset --hard', text)
+        self.assertIn('docker compose --env-file .env.docker up -d --build', text)
+        self.assertIn("'healthy'", text)
+
+
 class DockerFilesTests(TestCase):
     def read(self, name):
         return (settings.BASE_DIR / name).read_text(encoding='utf-8')
