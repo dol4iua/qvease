@@ -81,6 +81,11 @@ class Current:
     # Гравці, чий браузер ще завантажує файл питання. Поки список не порожній, показ і кнопка стоять
     loading: list = field(default_factory=list)
     loading_until: float | None = None
+    # Питання-дарунок: хто дарує (None — обирає ведучий), кому подаровано й за скільки балів він відповідає.
+    # Поки йде вибір, фаза gift: питання ще закрите, кнопка теж
+    gift_from: str | None = None
+    gift_to: str | None = None
+    gift_stake: int | None = None
 
 
 @dataclass
@@ -118,6 +123,8 @@ class Room:
     final: Final | None = None
     # Ведучий може помножити бали всіх питань, наприклад подвоїти їх у другому раунді. 1 — бали як у квізі
     multiplier: float = 1
+    # Хто останнім відповів правильно: він дарує питання-дарунок
+    last_correct: str | None = None
 
 
 def generate_code(is_taken):
@@ -271,7 +278,7 @@ def _timer_start(room):
 def timer_left(room, now):
     """Секунд до кінця або None, якщо таймера немає. Довжину ролика сервер не знає, тому до натискання його немає."""
     cur = room.current
-    if not room.answer_seconds or cur is None or cur.phase == 'revealed':
+    if not room.answer_seconds or cur is None or cur.phase in ('revealed', 'gift'):
         return None
     if cur.phase == 'open' and current_question(room)['kind'] in PLAYING_KINDS:
         return None
@@ -291,8 +298,8 @@ def _pause(room, now):
 
 
 def _resume(room, now):
-    # Поки файл питання завантажується, показ не починається навіть після паузи
-    if not room.current.loading:
+    # Поки файл питання завантажується чи дарунок ще не віддано, показ не починається навіть після паузи
+    if not room.current.loading and room.current.phase != 'gift':
         room.current.running_since = now
 
 
@@ -464,6 +471,8 @@ def buzz(room, player, now=None, client_time=None, reaction_ms=None):
         raise GameError('Гру завершено', 409)
     settle_buzz(room, now)
     cur = _require_phase(room, 'open')
+    if cur.gift_to and player.id != cur.gift_to:
+        raise GameError('Це питання-дарунок: відповідає гравець, якому його подарували', 409)
     if player.id in cur.locked_out:
         raise GameError('Твоя спроба на це питання вже використана', 409)
     if cur.paused:
@@ -641,6 +650,56 @@ def _final_drop(room, player_id, now):
         _final_check(room, now)
 
 
+def _start_question(room, now):
+    """Питання видно гравцям: показ іде, а якщо є файл, спершу всі його завантажують."""
+    cur = room.current
+    cur.phase = 'open'
+    cur.timer_left = room.answer_seconds
+    cur.running_since = None if cur.paused else now
+    cur.loading = _waiting_for_media(room, current_question(room), [player.id for player in room.players])
+    if cur.loading:
+        cur.loading_until = now + LOAD_WAIT_SECONDS
+        cur.running_since = None
+
+
+def _require_gift(room, *, chosen):
+    cur = room.current
+    if not cur or cur.phase != 'gift' or bool(cur.gift_to) != chosen:
+        raise GameError('Зараз цю дію виконати не можна', 409)
+    return cur
+
+
+def _gift_choose(room, giver_id, target_id):
+    """giver_id — хто дарує, або None, коли обирає ведучий."""
+    cur = _require_gift(room, chosen=False)
+    if giver_id is not None and giver_id != cur.gift_from:
+        raise GameError('Кому подарувати питання, обирає гравець, який останнім відповів правильно', 403)
+    target = find_player(room, target_id)
+    # Дарунок — для іншого гравця. Лише коли більше нікого немає, гравець відповідає сам
+    if giver_id is not None and target.id == giver_id and len(room.players) > 1:
+        raise GameError('Подаруй питання іншому гравцеві')
+    cur.gift_to = target.id
+
+
+def gift_choose(room, player, target_id, now=None):
+    _gift_choose(room, player.id, target_id)
+
+
+def _gift_bet(room, player_id, double, now):
+    cur = _require_gift(room, chosen=True)
+    if player_id is not None and player_id != cur.gift_to:
+        raise GameError('Ціну обирає гравець, якому подарували питання', 403)
+    if type(double) is not bool:
+        raise GameError('Обери номінал або подвійну ціну')
+    cur.gift_stake = points_of(room, current_question(room)) * (2 if double else 1)
+    _start_question(room, now)
+
+
+def gift_bet(room, player, double, now=None):
+    now = time.time() if now is None else now
+    _gift_bet(room, player.id, double, now)
+
+
 def host_action(room, action, now=None):
     now = time.time() if now is None else now
     kind = action.get('type')
@@ -665,12 +724,18 @@ def host_action(room, action, now=None):
         key = _used_key(room, t, q)
         if key not in room.used:
             room.used.append(key)
-        room.current = Current(t=t, q=q, running_since=now, timer_left=room.answer_seconds)
-        question = themes[t]['questions'][q]
-        room.current.loading = _waiting_for_media(room, question, [player.id for player in room.players])
-        if room.current.loading:
-            room.current.loading_until = now + LOAD_WAIT_SECONDS
-            room.current.running_since = None
+        room.current = Current(t=t, q=q, timer_left=room.answer_seconds)
+        if themes[t]['questions'][q].get('gift'):
+            # Питання поки закрите: спершу його дарують, потім обирають ціну
+            room.current.phase = 'gift'
+            giver = room.last_correct
+            room.current.gift_from = giver if any(p.id == giver for p in room.players) else None
+        else:
+            _start_question(room, now)
+    elif kind == 'giftChoose':
+        _gift_choose(room, None, action.get('playerId'))
+    elif kind == 'giftBet':
+        _gift_bet(room, None, action.get('double'), now)
     elif kind == 'startNow':
         # Ведучий не чекає гравців, у яких файл питання ще вантажиться
         targets = [target for target in (room.current, room.final) if target and target.loading]
@@ -695,15 +760,26 @@ def host_action(room, action, now=None):
         _require_final(room, 'bets', 'question')
         room.final = None
     elif kind in ('correct', 'wrong'):
+        cur = room.current
+        if cur and cur.gift_to and cur.phase == 'open' and any(p.id == cur.gift_to for p in room.players):
+            # Відповідь на дарунок ведучий оцінює й без натискання кнопки: відповідати однаково лише одному
+            _pause(room, now)
+            cur.buzzer = cur.gift_to
+            cur.phase = 'buzzed'
         cur = _require_phase(room, 'buzzed')
         player = find_player(room, cur.buzzer)
-        points = points_of(room, current_question(room))
+        points = cur.gift_stake if cur.gift_to else points_of(room, current_question(room))
         delta = points if kind == 'correct' else -points
         player.score += delta
         cur.last = {'name': player.name, 'delta': delta}
         theme = current_round(room)['themes'][cur.t]['name']
-        _add_history(room, player, delta, f'{theme}, {points}', now)
+        _add_history(room, player, delta, f'{theme}, {points}' + (', дарунок' if cur.gift_to else ''), now)
         if kind == 'correct':
+            room.last_correct = player.id
+        if kind == 'correct' or cur.gift_to:
+            # На дарунок відповідає лише один гравець, тож після помилки питання закривається
+            if kind == 'wrong':
+                cur.locked_out.append(player.id)
             cur.buzzer = None
             _show_everything(room, now)
             cur.phase = 'revealed'
@@ -782,7 +858,15 @@ def host_action(room, action, now=None):
     elif kind == 'kick':
         player = find_player(room, action.get('playerId'))
         room.players.remove(player)
+        if room.last_correct == player.id:
+            room.last_correct = None
         if room.current:
+            cur = room.current
+            if cur.gift_from == player.id:
+                cur.gift_from = None
+            # Подарунок ще не зіграно: його знову дарують, тепер уже ведучий чи той самий гравець
+            if cur.gift_to == player.id and cur.phase == 'gift':
+                cur.gift_to = None
             if player.id in room.current.locked_out:
                 room.current.locked_out.remove(player.id)
             if player.id in room.current.loading:
@@ -825,6 +909,13 @@ def _current_view(room, role, player_id, now):
     if cur.loading and not is_host:
         visible_text = ''
     hidden_text = question['text'][int(shown):] if kind == 'text' else ''
+    # Дарунок ще не віддано: гравці не бачать ні тексту, ні файлу питання
+    secret = cur.phase == 'gift' and not is_host
+    if secret:
+        visible_text = hidden_text = ''
+    elif cur.phase == 'gift':
+        # Ведучий читає питання заздалегідь, поки його дарують
+        visible_text, hidden_text = question['text'], ''
     left = timer_left(room, now)
     start = _timer_start(room)
     view = {
@@ -836,8 +927,8 @@ def _current_view(room, role, player_id, now):
         'text': visible_text,
         # Невидима заглушка з тими самими розривами рядків, щоб показані літери не зсувалися
         'textMask': _HIDDEN_LETTER.sub('н', hidden_text),
-        'textLength': len(question['text']),
-        'media': question['media'],
+        'textLength': 0 if secret else len(question['text']),
+        'media': '' if secret else question['media'],
         'mediaTime': shown if kind in PLAYING_KINDS else 0,
         'playing': cur.running_since is not None,
         'paused': cur.paused,
@@ -854,6 +945,7 @@ def _current_view(room, role, player_id, now):
         'loading': bool(cur.loading),
         'mustLoad': player_id in cur.loading,
         'loadingNames': _names(room, cur.loading) if is_host else [],
+        'gift': _gift_view(room, question) if question.get('gift') else None,
     }
     # Адреса файлу теж секрет: гравець не отримує її, поки відповідь не показана. У старих кімнатах файлу немає
     if is_host or cur.phase == 'revealed':
@@ -862,6 +954,20 @@ def _current_view(room, role, player_id, now):
         view['answerMedia'] = answer_media
         view['answerMediaKind'] = _media_kind(answer_media)
     return view
+
+
+def _gift_view(room, question):
+    cur = room.current
+    names = {player.id: player.name for player in room.players}
+    return {
+        'stage': 'choose' if cur.phase == 'gift' and not cur.gift_to else 'bet' if cur.phase == 'gift' else 'play',
+        'from': cur.gift_from,
+        'fromName': names.get(cur.gift_from),
+        'to': cur.gift_to,
+        'toName': names.get(cur.gift_to),
+        'points': points_of(room, question),
+        'stake': cur.gift_stake,
+    }
 
 
 def _names(room, ids):
@@ -956,7 +1062,9 @@ def view_for(room, role, player_id=None, now=None):
                 'name': theme['name'],
                 'cells': [
                     {'points': points_of(room, question), 'kind': question['kind'],
-                     'used': _used_key(room, t, q) in room.used}
+                     'used': _used_key(room, t, q) in room.used,
+                     # Гравці дізнаються про дарунок, лише коли його відкриють
+                     'gift': bool(question.get('gift')) and role == 'host'}
                     for q, question in enumerate(theme['questions'])
                 ],
             }

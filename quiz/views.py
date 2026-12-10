@@ -470,6 +470,24 @@ def final_answer(request, code):
 @csrf_exempt
 @post_only
 @json_errors
+def gift_choose(request, code):
+    data = read_json(request)
+    rooms.gift_choose(code, data.get('token'), data.get('playerId'))
+    return JsonResponse({'ok': True})
+
+
+@csrf_exempt
+@post_only
+@json_errors
+def gift_bet(request, code):
+    data = read_json(request)
+    rooms.gift_bet(code, data.get('token'), data.get('double'))
+    return JsonResponse({'ok': True})
+
+
+@csrf_exempt
+@post_only
+@json_errors
 def player_chat(request, code):
     data = read_json(request)
     rooms.player_chat(code, data.get('token'), data.get('text'))

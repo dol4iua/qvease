@@ -205,7 +205,7 @@ class Game {
     const cur = this.state?.current;
     return Boolean(
       cur && cur.phase === 'open' && !cur.pressed && !cur.paused && !cur.loading && this.timerValue() !== 0
-        && !cur.lockedOut.includes(this.state.me),
+        && !cur.lockedOut.includes(this.state.me) && (!cur.gift || cur.gift.to === this.state.me),
     );
   }
 
@@ -451,9 +451,9 @@ class Game {
           continue;
         }
         const label = formatScore(cell.points);
-        const props = { class: `cell${cell.used ? ' is-used' : ''}` };
+        const props = { class: `cell${cell.used ? ' is-used' : ''}${cell.gift ? ' is-gift' : ''}` };
         if (isHost) {
-          props['aria-label'] = `${theme.name}: ${label}${cell.used ? ', уже зіграно' : ''}`;
+          props['aria-label'] = `${theme.name}: ${label}${cell.gift ? ', дарунок' : ''}${cell.used ? ', уже зіграно' : ''}`;
           props.onClick = () => {
             if (cell.used && !confirm('Це питання вже зіграно. Відкрити його ще раз?')) return;
             this.send({ type: 'open', t, q });
@@ -483,15 +483,23 @@ class Game {
 
   renderQuestion() {
     const cur = this.state.current;
-    return h('div', { class: 'question' },
+    const gift = cur.gift;
+    // Поки дарунок не віддано, гравці питання не бачать, а ведучий бачить його під карткою
+    const hidden = gift && gift.stage !== 'play' && this.state.role !== 'host';
+    if (hidden) {
+      this.textShown = null;
+      this.stopPlayback();
+    }
+    return h('div', { class: `question${gift ? ' is-gift' : ''}` },
       h('div', { class: 'question-head' },
-        h('span', {}, cur.theme),
+        h('span', {}, gift ? `🎁 ${cur.theme}` : cur.theme),
         this.timerEl = h('span', { class: 'question-timer', role: 'timer' }),
-        h('span', {}, formatScore(cur.points)),
+        h('span', {}, formatScore(gift?.stake ?? cur.points)),
       ),
       h('div', { class: 'question-body' },
-        ...this.renderQuestionMedia(cur),
-        this.renderQuestionText(cur),
+        gift ? this.renderGiftCard(gift) : null,
+        ...(hidden ? [] : this.renderQuestionMedia(cur)),
+        hidden ? null : this.renderQuestionText(cur),
         cur.last
           ? h('div', { class: 'last-result' }, `${cur.last.name}: ${formatDelta(cur.last.delta)}`)
           : null,
@@ -504,6 +512,49 @@ class Game {
           : null,
       ),
     );
+  }
+
+  renderGiftCard(gift) {
+    const s = this.state;
+    let note;
+    if (gift.stage === 'choose') {
+      note = gift.from
+        ? `Питання дарує ${gift.fromName}: за останню правильну відповідь`
+        : 'Кому дістанеться питання, вирішує ведучий';
+    } else if (gift.stage === 'bet') {
+      note = `${gift.toName} обирає ціну: ${formatScore(gift.points)} або ×2 — ${formatScore(gift.points * 2)}`;
+    } else {
+      note = `Відповідає ${gift.toName}: ${formatDelta(gift.stake)} за правильну відповідь, ${formatDelta(-gift.stake)} за помилку`;
+    }
+    return h('div', { class: 'gift-card' },
+      h('div', { class: 'gift-title' }, '🎁 Питання-дарунок'),
+      h('p', { class: 'final-note' }, note),
+      s.role === 'host' && gift.stage !== 'play' ? h('p', { class: 'final-note' }, 'Питання нижче бачиш лише ти.') : null,
+    );
+  }
+
+  // Хто дарує й хто обирає ціну. Ведучий може зробити будь-який крок за гравця
+  renderGiftActions(gift, asHost) {
+    const s = this.state;
+    const act = (type, body) => (asHost ? this.send({ type, ...body }) : this.sendFinal(type === 'giftChoose'
+      ? 'gift-choose' : 'gift-bet', body));
+    if (gift.stage === 'choose') {
+      const others = s.players.filter((p) => asHost || p.id !== s.me);
+      const targets = others.length ? others : s.players;
+      return [
+        h('div', { class: 'controls-status' }, asHost
+          ? (gift.from ? `Дарує ${gift.fromName}. Можеш обрати замість гравця:` : 'Обери, кому подарувати питання:')
+          : 'Кому подаруєш питання?'),
+        ...targets.map((p) => h('button', { class: 'btn', onClick: () => act('giftChoose', { playerId: p.id }) }, p.name)),
+      ];
+    }
+    return [
+      h('div', { class: 'controls-status' }, asHost ? `${gift.toName} обирає ціну. Можеш обрати замість гравця:` : 'Тобі подарували питання. За скільки відповідаєш?'),
+      h('button', { class: 'btn btn-primary', onClick: () => act('giftBet', { double: false }) },
+        `Номінал ${formatScore(gift.points)}`),
+      h('button', { class: 'btn btn-primary', onClick: () => act('giftBet', { double: true }) },
+        `×2 — ${formatScore(gift.points * 2)}`),
+    ];
   }
 
   renderQuestionText(cur) {
@@ -790,8 +841,14 @@ class Game {
 
   renderHostControls() {
     const cur = this.state.current;
-    const points = Math.abs(cur.points);
-    const positive = cur.points >= 0;
+    const points = Math.abs(cur.gift?.stake ?? cur.points);
+    const positive = (cur.gift?.stake ?? cur.points) >= 0;
+    if (cur.phase === 'gift') {
+      return h('div', { class: 'controls' },
+        ...this.renderGiftActions(cur.gift, true),
+        h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+      );
+    }
     if (cur.phase === 'buzzed') {
       return h('div', { class: 'controls' },
         h('div', { class: 'controls-status' }, `Відповідає ${this.playerName(cur.buzzer)}`),
@@ -809,6 +866,21 @@ class Game {
         h('button', { class: 'btn btn-primary', onClick: () => this.send({ type: 'startNow' }) }, 'Почати зараз'),
         h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
         h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+      );
+    }
+    if (cur.phase === 'open' && cur.gift) {
+      // На дарунок відповідає один гравець, тож ведучий оцінює відповідь і без натискання кнопки
+      return h('div', { class: 'controls' },
+        h('div', { class: 'controls-status' }, cur.paused ? 'Пауза' : `Відповідає ${cur.gift.toName}`),
+        h('button', { class: 'btn btn-good', onClick: () => this.send({ type: 'correct' }) },
+          `Правильно ${positive ? '+' : '−'}${points}`),
+        h('button', { class: 'btn btn-bad', onClick: () => this.send({ type: 'wrong' }) },
+          `Неправильно ${positive ? '−' : '+'}${points}`),
+        ...this.renderTimeButtons(),
+        cur.kind === 'text' && cur.text.length < cur.textLength
+          ? h('button', { class: 'btn', onClick: () => this.send({ type: 'showText' }) }, 'Показати весь текст')
+          : null,
+        h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
       );
     }
     if (cur.phase === 'open') {
@@ -837,9 +909,19 @@ class Game {
   renderBuzzer() {
     const s = this.state;
     const cur = s.current;
+    const gift = cur.gift;
+    if (cur.phase === 'gift') {
+      const myTurn = gift.stage === 'choose' ? gift.from === s.me : gift.to === s.me;
+      if (myTurn) return h('div', { class: 'controls gift-actions' }, ...this.renderGiftActions(gift, false));
+      return h('div', { class: 'buzz-area' }, h('div', { class: 'final-status' }, gift.stage === 'choose'
+        ? (gift.from ? `${gift.fromName} обирає, кому подарувати питання` : 'Ведучий обирає, кому дістанеться питання')
+        : `${gift.toName} обирає ціну питання`));
+    }
     let label;
     let mine = false;
-    if (cur.phase === 'buzzed') {
+    if (gift && cur.phase === 'open' && gift.to !== s.me) {
+      label = `Відповідає ${gift.toName}`;
+    } else if (cur.phase === 'buzzed') {
       mine = cur.buzzer === s.me;
       label = mine ? 'Твоя черга: відповідай голосом або в чаті!' : `Відповідає ${this.playerName(cur.buzzer)}`;
     } else if (cur.phase === 'revealed') {

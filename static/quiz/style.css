@@ -387,6 +387,7 @@ button.tag:disabled { opacity: .45; cursor: default; }
 .editor-cell-points { font-size: 28px; font-weight: 800; line-height: 1; }
 .editor-cell-kind { font-size: 13px; }
 .editor-cell.is-empty .editor-cell-kind { color: var(--muted); }
+.editor-cell-gift { font-size: 12px; color: var(--amber); }
 
 .editor-add-cell, .editor-add-theme {
   background: transparent;
@@ -823,3 +824,10 @@ dialog::backdrop { background: rgba(0, 0, 0, .65); backdrop-filter: blur(3px); }
   .site-logo-text { display: none; }
   .search-bar .btn { padding: 8px 12px; }
 }
+
+/* Питання-дарунок: позначка на табло ведучого й картка, поки питання дарують */
+.cell.is-gift:not(.is-used)::after { content: '🎁'; position: absolute; top: 4px; right: 6px; font-size: 14px; }
+.cell.is-gift { position: relative; }
+.gift-card { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.gift-title { font-size: clamp(24px, 4cqw, 44px); font-weight: 800; color: var(--amber); }
+.gift-actions { justify-content: center; }

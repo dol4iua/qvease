@@ -62,6 +62,7 @@ def quiz_to_json(quiz):
                                 'mediaUrl': question.media.url if question.media else '',
                                 'answerMedia': question.answer_media.name,
                                 'answerMediaUrl': question.answer_media.url if question.answer_media else '',
+                                'gift': question.is_gift,
                             }
                             for question in theme.questions.all()
                         ],
@@ -110,6 +111,10 @@ def _clean_question(data):
     }
 
 
+def _is_gift(data):
+    return isinstance(data, dict) and data.get('gift') is True
+
+
 @transaction.atomic
 def save_quiz(quiz, data):
     """Редактор надсилає квіз цілком, тому раунди, теми й питання замінюються разом."""
@@ -130,7 +135,7 @@ def save_quiz(quiz, data):
             theme_data = theme_data if isinstance(theme_data, dict) else {}
             theme = Theme.objects.create(round=round_, name=_text(theme_data.get('name'), 120), order=t)
             Question.objects.bulk_create([
-                Question(theme=theme, order=q, **_clean_question(question))
+                Question(theme=theme, order=q, is_gift=_is_gift(question), **_clean_question(question))
                 for q, question in enumerate(_list(theme_data.get('questions'), MAX_QUESTIONS))
             ])
     # Старий редактор поля final не надсилає: тоді супер питання лишається як було

@@ -14,7 +14,7 @@ const AUDIO_FILE = /\.(mp3|m4a|ogg|wav|flac)$/i;
 const VIDEO_FILE = /\.(mp4|webm)$/i;
 
 const emptyQuestion = (points) => ({
-  points, kind: 'text', text: '', answer: '', media: '', mediaUrl: '', answerMedia: '', answerMediaUrl: '',
+  points, kind: 'text', text: '', answer: '', media: '', mediaUrl: '', answerMedia: '', answerMediaUrl: '', gift: false,
 });
 const newTheme = () => ({ name: '', questions: [100, 200, 300, 400, 500].map(emptyQuestion) });
 const newRound = (number) => ({ name: `Раунд ${number}`, themes: [newTheme()] });
@@ -346,11 +346,13 @@ class Editor {
     const points = formatScore(question.points);
     return h('button', {
       class: `editor-cell${filled ? '' : ' is-empty'}`,
-      'aria-label': `${theme.name || 'Без назви'}, ${points}: ${filled ? kindLabel(question.kind) : 'порожнє питання'}`,
+      'aria-label': `${theme.name || 'Без назви'}, ${points}: ${filled ? kindLabel(question.kind) : 'порожнє питання'}`
+        + (question.gift ? ', питання-дарунок' : ''),
       onClick: () => this.openQuestion(theme, question),
     },
       h('span', { class: 'editor-cell-points' }, points),
       h('span', { class: 'editor-cell-kind' }, filled ? kindLabel(question.kind) : 'порожньо'),
+      question.gift ? h('span', { class: 'editor-cell-gift' }, '🎁 дарунок') : null,
     );
   }
 
@@ -415,6 +417,19 @@ class Editor {
           }, KINDS.map(([value, label]) => h('option', { value, selected: value === question.kind }, label))),
         ),
       ),
+      isFinal ? null : h('label', { class: 'public-toggle q-gift' },
+        h('input', {
+          type: 'checkbox',
+          checked: Boolean(question.gift),
+          onChange: (event) => {
+            question.gift = event.target.checked;
+            this.touch();
+          },
+        }),
+        '🎁 Питання-дарунок',
+      ),
+      isFinal ? null : h('p', { class: 'field-help q-gift-help' },
+        'Гравець, який останнім відповів правильно, дарує питання іншому. Той обирає ціну: номінал або ×2, і відповідає сам.'),
       h('div', { class: 'q-question-media' }, this.renderMedia(question, draw, error)),
       h('p', { class: 'muted q-paste-hint' },
         'Картинку можна вставити через Ctrl+V: у питання або, якщо курсор у полі відповіді, до відповіді'),

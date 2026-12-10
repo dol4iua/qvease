@@ -970,6 +970,162 @@ FINAL = {'theme': 'Космос', 'kind': 'text', 'text': 'Найбільша п
          'answer_media': ''}
 
 
+GIFT_ROUNDS = [{'name': 'Раунд', 'themes': [{'name': 'Тема', 'questions': [
+    question(100, text='Звичайне', answer='Так'),
+    {**question(200, text='Дарунок', answer='Так'), 'gift': True},
+    {**question(300, kind='image', text='', media='/media/g.png'), 'gift': True},
+]}]}]
+
+
+class GiftGameTests(TestCase):
+    def setUp(self):
+        self.room = game.create_room('Тест', GIFT_ROUNDS, 'GIFTAA')
+        self.anya = game.add_player(self.room, 'Аня')
+        self.bohdan = game.add_player(self.room, 'Богдан')
+        self.vira = game.add_player(self.room, 'Віра')
+
+    def win_plain_question(self, player):
+        game.host_action(self.room, {'type': 'open', 't': 0, 'q': 0}, now=1)
+        game.host_action(self.room, {'type': 'showText'}, now=1)
+        press(self.room, player, now=2)
+        game.host_action(self.room, {'type': 'correct'}, now=3)
+        game.host_action(self.room, {'type': 'close'}, now=3)
+
+    def open_gift(self, q=1, now=10):
+        game.host_action(self.room, {'type': 'open', 't': 0, 'q': q}, now=now)
+        return self.room.current
+
+    def test_last_correct_player_gives_and_receiver_doubles(self):
+        self.win_plain_question(self.anya)
+        cur = self.open_gift()
+        self.assertEqual((cur.phase, cur.gift_from), ('gift', self.anya.id))
+        game.gift_choose(self.room, self.anya, self.bohdan.id)
+        game.gift_bet(self.room, self.bohdan, True, now=11)
+        self.assertEqual((cur.phase, cur.gift_stake), ('open', 400))
+        game.host_action(self.room, {'type': 'showText'}, now=11)
+        press(self.room, self.bohdan, now=12)
+        game.host_action(self.room, {'type': 'correct'}, now=13)
+        self.assertEqual(self.bohdan.score, 400)
+        self.assertEqual(self.room.last_correct, self.bohdan.id)
+        self.assertEqual(self.room.chat[-1]['text'], 'Тема, 400, дарунок')
+
+    def test_wrong_answer_burns_the_stake_and_closes_question(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        game.gift_choose(self.room, self.anya, self.bohdan.id)
+        game.gift_bet(self.room, self.bohdan, False, now=11)
+        press(self.room, self.bohdan, now=12)
+        game.host_action(self.room, {'type': 'wrong'}, now=13)
+        self.assertEqual(self.bohdan.score, -200)
+        # Інші не можуть перехопити дарунок
+        self.assertEqual(self.room.current.phase, 'revealed')
+
+    def test_only_receiver_can_press_the_button(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        game.gift_choose(self.room, self.anya, self.bohdan.id)
+        game.gift_bet(self.room, self.bohdan, False, now=11)
+        with self.assertRaisesMessage(GameError, 'дарунок'):
+            game.buzz(self.room, self.vira, now=12)
+
+    def test_host_judges_receiver_without_buzz(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        game.gift_choose(self.room, self.anya, self.vira.id)
+        game.gift_bet(self.room, self.vira, True, now=11)
+        game.host_action(self.room, {'type': 'correct'}, now=12)
+        self.assertEqual(self.vira.score, 400)
+
+    def test_only_giver_chooses_and_not_himself(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        with self.assertRaises(GameError) as caught:
+            game.gift_choose(self.room, self.bohdan, self.vira.id)
+        self.assertEqual(caught.exception.status, 403)
+        with self.assertRaisesMessage(GameError, 'іншому'):
+            game.gift_choose(self.room, self.anya, self.anya.id)
+
+    def test_only_receiver_picks_the_price(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        game.gift_choose(self.room, self.anya, self.bohdan.id)
+        with self.assertRaises(GameError):
+            game.gift_bet(self.room, self.anya, True)
+        with self.assertRaises(GameError):
+            game.gift_bet(self.room, self.bohdan, 2)
+
+    def test_host_chooses_when_nobody_answered_yet(self):
+        cur = self.open_gift()
+        self.assertIsNone(cur.gift_from)
+        with self.assertRaises(GameError):
+            game.gift_choose(self.room, self.anya, self.bohdan.id)
+        game.host_action(self.room, {'type': 'giftChoose', 'playerId': self.anya.id}, now=11)
+        game.host_action(self.room, {'type': 'giftBet', 'double': False}, now=11)
+        self.assertEqual((cur.gift_to, cur.gift_stake), (self.anya.id, 200))
+
+    def test_stake_follows_points_multiplier(self):
+        game.host_action(self.room, {'type': 'multiplyPoints', 'value': 3}, now=1)
+        self.open_gift()
+        game.host_action(self.room, {'type': 'giftChoose', 'playerId': self.anya.id}, now=11)
+        game.host_action(self.room, {'type': 'giftBet', 'double': True}, now=11)
+        self.assertEqual(self.room.current.gift_stake, 1200)
+
+    def test_players_see_nothing_until_gift_is_given(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        view = game.view_for(self.room, 'player', self.vira.id, now=11)['current']
+        self.assertEqual((view['text'], view['textMask'], view['textLength']), ('', '', 0))
+        self.assertNotIn('answer', view)
+        self.assertEqual(view['gift']['stage'], 'choose')
+        self.assertEqual(view['gift']['fromName'], 'Аня')
+        self.assertIsNone(view['timerLeft'])
+        host = game.view_for(self.room, 'host', now=11)['current']
+        self.assertEqual(host['text'], 'Дарунок')
+
+    def test_board_shows_gift_only_to_host(self):
+        self.assertTrue(game.view_for(self.room, 'host')['themes'][0]['cells'][1]['gift'])
+        self.assertFalse(game.view_for(self.room, 'player', self.anya.id)['themes'][0]['cells'][1]['gift'])
+
+    def test_media_loads_only_after_price_is_chosen(self):
+        for player in (self.anya, self.bohdan, self.vira):
+            player.connections = 1
+        cur = self.open_gift(q=2)
+        self.assertEqual(cur.loading, [])
+        view = game.view_for(self.room, 'player', self.anya.id, now=11)['current']
+        self.assertEqual(view['media'], '')
+        game.host_action(self.room, {'type': 'giftChoose', 'playerId': self.anya.id}, now=11)
+        game.host_action(self.room, {'type': 'giftBet', 'double': False}, now=11)
+        self.assertEqual(len(cur.loading), 3)
+        self.assertEqual(game.view_for(self.room, 'player', self.anya.id, now=11)['current']['media'], '/media/g.png')
+
+    def test_pause_does_not_start_hidden_gift(self):
+        cur = self.open_gift()
+        game.host_action(self.room, {'type': 'pause', 'paused': True}, now=11)
+        game.host_action(self.room, {'type': 'pause', 'paused': False}, now=12)
+        self.assertIsNone(cur.running_since)
+        self.assertEqual(cur.phase, 'gift')
+
+    def test_kicked_receiver_returns_gift_to_choosing(self):
+        self.win_plain_question(self.anya)
+        cur = self.open_gift()
+        game.gift_choose(self.room, self.anya, self.bohdan.id)
+        game.host_action(self.room, {'type': 'kick', 'playerId': self.bohdan.id}, now=11)
+        self.assertIsNone(cur.gift_to)
+        game.host_action(self.room, {'type': 'kick', 'playerId': self.anya.id}, now=11)
+        self.assertIsNone(cur.gift_from)
+        self.assertIsNone(self.room.last_correct)
+
+    def test_gift_survives_restart(self):
+        self.win_plain_question(self.anya)
+        self.open_gift()
+        game.gift_choose(self.room, self.anya, self.bohdan.id)
+        restored = game.from_state(json.loads(json.dumps(game.to_state(self.room))))
+        self.assertEqual(restored.current.gift_to, self.bohdan.id)
+        self.assertEqual(restored.last_correct, self.anya.id)
+        game.gift_bet(restored, restored.players[1], True, now=20)
+        self.assertEqual(restored.current.gift_stake, 400)
+
+
 class FinalGameTests(TestCase):
     def make_final(self, final=FINAL, scores=(100, 50, 0)):
         room = game.create_room('Тест', ROUNDS, 'ABCDEF', final=final)
@@ -1266,6 +1422,35 @@ class FinalApiTests(TestCase):
         chunk = next(iter(response.streaming_content)).decode()
         close_stream(response)
         return json.loads(chunk.split('\n\n')[0].removeprefix('data: '))
+
+    def test_gift_through_api(self):
+        quiz = Quiz.objects.create(title='Дарунки', author=self.user)
+        theme = Theme.objects.create(round=Round.objects.create(quiz=quiz, name='Р'), name='Тема')
+        Question.objects.create(theme=theme, points=100, text='Звичайне', answer='Так')
+        Question.objects.create(theme=theme, points=200, text='Дарунок', answer='Так', is_gift=True)
+        # У ведучого лише одна кімната: супер гру з setUp прибираємо
+        rooms.delete(GameRoom.objects.get(code=self.code))
+        self.code = rooms.create(quiz, self.user, password=PASSWORD, max_players=5, speed=20)
+        self.base = f'/api/rooms/{self.code}'
+        anya, bohdan = self.token('Аня'), self.token('Богдан')
+        anya_id, bohdan_id = self.state(anya)['me'], self.state(bohdan)['me']
+        # Порядок питань у квізі: від більших балів, тож дарунок — нульове
+        self.assertEqual(self.act({'type': 'open', 't': 0, 'q': 0}).status_code, 200)
+        state = self.state(bohdan)
+        self.assertEqual(state['current']['gift']['stage'], 'choose')
+        self.assertEqual(state['current']['text'], '')
+        # Ніхто ще не відповідав правильно, тож гравці не дарують
+        body = {'token': anya, 'playerId': bohdan_id}
+        self.assertEqual(post_json(Client(), f'{self.base}/gift-choose', body).status_code, 403)
+        self.assertEqual(self.act({'type': 'giftChoose', 'playerId': bohdan_id}).status_code, 200)
+        body = {'token': anya, 'double': True}
+        self.assertEqual(post_json(Client(), f'{self.base}/gift-bet', body).status_code, 403)
+        body = {'token': bohdan, 'double': True}
+        self.assertEqual(post_json(Client(), f'{self.base}/gift-bet', body).status_code, 200)
+        self.assertEqual(self.act({'type': 'showText'}).status_code, 200)
+        self.assertEqual(self.state(bohdan)['current']['text'], 'Дарунок')
+        self.assertEqual(self.act({'type': 'correct'}).status_code, 200)
+        self.assertEqual({p['id']: p['score'] for p in self.state(anya)['players']}, {anya_id: 0, bohdan_id: 400})
 
     def test_full_final_through_api(self):
         token = self.token('Аня')
@@ -1769,6 +1954,16 @@ class GeneratorTests(TestCase):
             with self.assertRaises(RuntimeError):
                 self.client.post('/quizzes/new')
         self.assertEqual(Quiz.objects.count(), before)
+
+    def test_gift_mark_is_saved_and_reaches_the_room(self):
+        quiz, saved = self.answer_media_question(gift=True)
+        self.assertTrue(saved.is_gift)
+        self.assertTrue(editor.quiz_to_json(quiz)['rounds'][0]['themes'][0]['questions'][0]['gift'])
+        self.assertTrue(rooms.quiz_snapshot(quiz)[0]['themes'][0]['questions'][0]['gift'])
+
+    def test_gift_mark_needs_real_true(self):
+        _, saved = self.answer_media_question(gift='yes')
+        self.assertFalse(saved.is_gift)
 
     def answer_media_question(self, **fields):
         quiz = Quiz.objects.create(author=self.user)
@@ -2594,6 +2789,27 @@ class EditorPasteScriptTests(TestCase):
     def test_paste_near_answer_goes_to_answer(self):
         self.assertIn("event.target.closest('.q-answer-text, .q-answer-media')", self.script)
         self.assertIn("class: 'q-answer-text'", self.script)
+
+
+class GiftScriptTests(TestCase):
+    # Кнопки дарунка живуть лише в браузері: тести стежать, щоб їх не загубили під час правок
+    def setUp(self):
+        self.game = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        self.editor = (settings.BASE_DIR / 'static/quiz/js/editor.js').read_text(encoding='utf-8')
+
+    def test_editor_has_gift_checkbox_only_for_board_questions(self):
+        self.assertIn("isFinal ? null : h('label', { class: 'public-toggle q-gift' }", self.editor)
+        self.assertIn('question.gift = event.target.checked;', self.editor)
+        self.assertIn("gift: false,", self.editor)
+
+    def test_players_send_choice_and_price_to_their_endpoints(self):
+        self.assertIn("'gift-choose' : 'gift-bet'", self.game)
+        self.assertIn("act('giftBet', { double: true })", self.game)
+        self.assertIn("act('giftBet', { double: false })", self.game)
+
+    def test_only_receiver_can_buzz_and_hidden_gift_is_not_rendered(self):
+        self.assertIn("(!cur.gift || cur.gift.to === this.state.me)", self.game)
+        self.assertIn("...(hidden ? [] : this.renderQuestionMedia(cur))", self.game)
 
 
 class NginxConfigTests(TestCase):

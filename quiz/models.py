@@ -128,6 +128,8 @@ class Question(models.Model):
     answer = models.TextField('Відповідь', max_length=1000, blank=True)
     answer_media = models.FileField('Картинка, відео або звук до відповіді', upload_to=question_media_path,
                                     blank=True)
+    # Гравець, який останнім відповів правильно, віддає питання іншому, а той обирає ціну: номінал чи подвійну
+    is_gift = models.BooleanField('Питання-дарунок', default=False)
 
     class Meta:
         verbose_name = 'питання'

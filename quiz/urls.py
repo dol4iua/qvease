@@ -35,6 +35,8 @@ urlpatterns = [
     path('api/rooms/<str:code>/loaded', views.loaded),
     path('api/rooms/<str:code>/final-bet', views.final_bet),
     path('api/rooms/<str:code>/final-answer', views.final_answer),
+    path('api/rooms/<str:code>/gift-choose', views.gift_choose),
+    path('api/rooms/<str:code>/gift-bet', views.gift_bet),
     path('api/rooms/<str:code>/host-action', views.host_action),
     path('api/rooms/<str:code>/events', views.events),
 ]

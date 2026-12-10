@@ -92,6 +92,7 @@ def quiz_snapshot(quiz):
                             'answer': question.answer,
                             'media': question.media.url if question.media else '',
                             'answer_media': question.answer_media.url if question.answer_media else '',
+                            'gift': question.is_gift,
                         }
                         for question in theme.questions.all()
                     ],
@@ -222,6 +223,22 @@ def final_answer(code, token, text):
         entry, player = _player_entry(code, token)
         _settle_due(entry)
         game.final_answer(entry.room, player, text)
+        _commit(entry)
+
+
+def gift_choose(code, token, player_id):
+    with _changed:
+        entry, player = _player_entry(code, token)
+        _settle_due(entry)
+        game.gift_choose(entry.room, player, player_id)
+        _commit(entry)
+
+
+def gift_bet(code, token, double):
+    with _changed:
+        entry, player = _player_entry(code, token)
+        _settle_due(entry)
+        game.gift_bet(entry.room, player, double)
         _commit(entry)
 
 
