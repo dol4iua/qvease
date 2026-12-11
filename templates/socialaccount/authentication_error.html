@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block title %}Не вдалося увійти{% endblock %}
+{% block content %}
+<main class="center-page">
+  <h1>Не вдалося увійти</h1>
+  <p class="muted auth-lead">Сервіс не підтвердив вхід. Спробуй ще раз або увійди паролем.</p>
+  <a class="btn btn-primary" href="{% url 'login' %}">До сторінки входу</a>
+</main>
+{% endblock %}

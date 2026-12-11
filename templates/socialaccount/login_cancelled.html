@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block title %}Вхід скасовано{% endblock %}
+{% block content %}
+<main class="center-page">
+  <h1>Вхід скасовано</h1>
+  <p class="muted auth-lead">Вхід через сервіс не підтверджено. Якщо це помилка, спробуй ще раз.</p>
+  <a class="btn btn-primary" href="{% url 'login' %}">До сторінки входу</a>
+</main>
+{% endblock %}

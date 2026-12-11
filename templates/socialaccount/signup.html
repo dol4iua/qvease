@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}Реєстрація{% endblock %}
+{% block content %}
+<main class="center-page">
+  <h1>Реєстрація</h1>
+  <p class="muted auth-lead">Останній крок входу через {{ account.get_provider.name }}: перевір імʼя користувача. Пошту можна не вказувати.</p>
+  <form class="card" method="post" action="{% url 'socialaccount_signup' %}">
+    {% csrf_token %}
+    {% include 'quiz/_form.html' %}
+    {{ redirect_field }}
+    <button class="btn btn-primary" type="submit">Створити акаунт</button>
+  </form>
+</main>
+{% endblock %}

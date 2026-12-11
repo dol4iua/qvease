@@ -2821,6 +2821,30 @@ class SocialLoginTests(TestCase):
         # Сторонній сайт не може запустити вхід звичайним посиланням чи картинкою
         self.assertEqual(self.client.get('/accounts/google/login/').status_code, 200)
 
+    def test_cancelled_login_page_uses_site_layout(self):
+        page = self.client.get('/accounts/3rdparty/login/cancelled/')
+        self.assertContains(page, 'Вхід скасовано')
+        self.assertContains(page, 'class="center-page"')
+
+    @override_settings(SOCIALACCOUNT_PROVIDERS=GOOGLE_APP)
+    def test_failed_login_page_uses_site_layout(self):
+        page = self.client.get('/accounts/google/login/callback/?code=x&state=forged')
+        self.assertContains(page, 'Не вдалося увійти', status_code=401)
+        self.assertContains(page, 'href="/login"', status_code=401)
+
+    def test_social_signup_form_uses_site_layout(self):
+        from django import forms
+        from django.template.loader import render_to_string
+
+        class Form(forms.Form):
+            username = forms.CharField(label='Імʼя користувача')
+
+        account = type('Account', (), {'get_provider': type('P', (), {'name': 'Twitch'})()})()
+        page = render_to_string('socialaccount/signup.html', {'form': Form(), 'account': account})
+        self.assertIn('class="card"', page)
+        self.assertIn('входу через Twitch', page)
+        self.assertIn('name="username"', page)
+
     def test_password_signup_stays_on_own_page(self):
         response = self.client.get('/accounts/signup/')
         self.assertNotContains(response, 'name="password1"')
@@ -2834,7 +2858,8 @@ class SocialLoginTests(TestCase):
 
     def test_keys_come_from_environment(self):
         script = 'import core.settings as s; print(sorted(s.SOCIALACCOUNT_PROVIDERS))'
-        env = {**os.environ, 'DISCORD_CLIENT_ID': 'id', 'DISCORD_SECRET': 'secret', 'TWITCH_CLIENT_ID': ''}
+        env = {**os.environ, 'DISCORD_CLIENT_ID': 'id', 'DISCORD_SECRET': 'secret', 'TWITCH_CLIENT_ID': '',
+               'GOOGLE_CLIENT_ID': 'id-without-secret', 'GOOGLE_SECRET': ' '}
         result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, env=env,
                                 cwd=settings.BASE_DIR, check=True)
         self.assertEqual(result.stdout.strip(), "['discord']")

@@ -178,9 +178,10 @@ REGISTRATION_OPEN = env_flag('REGISTRATION_OPEN', 'True')
 # Вхід через Google, Discord і Twitch. Кнопка сервісу зʼявляється, лише коли в .env є його ключі
 SOCIALACCOUNT_PROVIDERS = {
     provider: {'APP': {'client_id': os.environ[f'{prefix}_CLIENT_ID'].strip(),
-                       'secret': os.environ.get(f'{prefix}_SECRET', '').strip()}}
+                       'secret': os.environ[f'{prefix}_SECRET'].strip()}}
     for provider, prefix in (('google', 'GOOGLE'), ('discord', 'DISCORD'), ('twitch', 'TWITCH'))
-    if os.environ.get(f'{prefix}_CLIENT_ID', '').strip()
+    # Без секрету сервіс відмовляє на останньому кроці, тож кнопку без нього не показуємо
+    if os.environ.get(f'{prefix}_CLIENT_ID', '').strip() and os.environ.get(f'{prefix}_SECRET', '').strip()
 }
 ACCOUNT_ADAPTER = 'quiz.social.AccountAdapter'
 SOCIALACCOUNT_ADAPTER = 'quiz.social.SocialAccountAdapter'
