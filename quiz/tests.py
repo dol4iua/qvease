@@ -3,7 +3,10 @@ import io
 import json
 import re
 import shutil
+import os
 import socket
+import subprocess
+import sys
 import tempfile
 import time
 from datetime import timedelta
@@ -2789,6 +2792,52 @@ class EditorPasteScriptTests(TestCase):
     def test_paste_near_answer_goes_to_answer(self):
         self.assertIn("event.target.closest('.q-answer-text, .q-answer-media')", self.script)
         self.assertIn("class: 'q-answer-text'", self.script)
+
+
+GOOGLE_APP = {'google': {'APP': {'client_id': 'test-google-id', 'secret': 'test-google-secret'}}}
+
+
+class SocialLoginTests(TestCase):
+    def test_no_buttons_without_keys(self):
+        with override_settings(SOCIALACCOUNT_PROVIDERS={}):
+            self.assertNotContains(self.client.get('/login'), 'social-login')
+
+    @override_settings(SOCIALACCOUNT_PROVIDERS=GOOGLE_APP)
+    def test_configured_service_gets_post_button(self):
+        page = self.client.get('/login?next=/rooms').content.decode()
+        self.assertIn('action="/accounts/google/login/?process=login&amp;next=%2Frooms"', page)
+        self.assertIn('method="post"', page)
+        self.assertNotIn('discord', page)
+
+    @override_settings(SOCIALACCOUNT_PROVIDERS=GOOGLE_APP)
+    def test_button_sends_user_to_google(self):
+        response = self.client.post('/accounts/google/login/')
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response['Location'].startswith('https://accounts.google.com/'))
+        self.assertIn('client_id=test-google-id', response['Location'])
+
+    @override_settings(SOCIALACCOUNT_PROVIDERS=GOOGLE_APP)
+    def test_login_does_not_start_on_plain_link(self):
+        # Сторонній сайт не може запустити вхід звичайним посиланням чи картинкою
+        self.assertEqual(self.client.get('/accounts/google/login/').status_code, 200)
+
+    def test_password_signup_stays_on_own_page(self):
+        response = self.client.get('/accounts/signup/')
+        self.assertNotContains(response, 'name="password1"')
+
+    def test_social_signup_follows_registration_switch(self):
+        from .social import SocialAccountAdapter
+        with override_settings(REGISTRATION_OPEN=False):
+            self.assertFalse(SocialAccountAdapter().is_open_for_signup(None, None))
+        with override_settings(REGISTRATION_OPEN=True):
+            self.assertTrue(SocialAccountAdapter().is_open_for_signup(None, None))
+
+    def test_keys_come_from_environment(self):
+        script = 'import core.settings as s; print(sorted(s.SOCIALACCOUNT_PROVIDERS))'
+        env = {**os.environ, 'DISCORD_CLIENT_ID': 'id', 'DISCORD_SECRET': 'secret', 'TWITCH_CLIENT_ID': ''}
+        result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, env=env,
+                                cwd=settings.BASE_DIR, check=True)
+        self.assertEqual(result.stdout.strip(), "['discord']")
 
 
 class GiftScriptTests(TestCase):

@@ -113,6 +113,18 @@ docker compose --env-file .env.docker down
 
 Якщо конфіг nginx змінився, `deploy.sh` просить пароль sudo і через CI зупиняється з підказкою: тоді один раз запусти його на сервері в терміналі.
 
+## Вхід через Google, Discord і Twitch
+
+Кнопки зʼявляються на сторінках входу й реєстрації для кожного сервісу, ключі якого задано (у `.env`, а в Docker — у `.env.docker`). Без ключів сайт працює як раніше. Новий акаунт створюється сам при першому вході, нікнейм береться з сервісу і його можна змінити в профілі. Із `REGISTRATION_OPEN=False` нові акаунти так не створюються.
+
+Для кожного сервісу створи застосунок і впиши адресу повернення `https://твій.домен/accounts/<сервіс>/login/callback/`:
+
+- **Google**: [console.cloud.google.com](https://console.cloud.google.com/apis/credentials) → Credentials → OAuth client ID → Web application. Ключі: `GOOGLE_CLIENT_ID`, `GOOGLE_SECRET`.
+- **Discord**: [discord.com/developers/applications](https://discord.com/developers/applications) → New Application → OAuth2 → Redirects. Ключі: `DISCORD_CLIENT_ID`, `DISCORD_SECRET`.
+- **Twitch**: [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) → Register Your Application. Ключі: `TWITCH_CLIENT_ID`, `TWITCH_SECRET`.
+
+Після зміни ключів перезапусти сайт (у Docker — `docker compose --env-file .env.docker up -d`). Акаунти з однаковою поштою не зʼєднуються: вхід через сервіс завжди веде до акаунта, створеного цим сервісом.
+
 ## Безпека
 
 - Автор бачить і редагує лише власні квізи. Для квізів із позначкою «Доступний всім» і прикладів без автора будь-який користувач після входу може створити кімнату, але не редагувати їх. Ведучий такої кімнати бачить відповіді.

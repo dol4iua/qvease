@@ -831,3 +831,11 @@ dialog::backdrop { background: rgba(0, 0, 0, .65); backdrop-filter: blur(3px); }
 .gift-card { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
 .gift-title { font-size: clamp(24px, 4cqw, 44px); font-weight: 800; color: var(--amber); }
 .gift-actions { justify-content: center; }
+
+/* Вхід через Google, Discord і Twitch */
+.social-login { display: flex; flex-direction: column; align-items: stretch; gap: 8px; width: min(360px, 100%); }
+.social-login p { margin: 0; text-align: center; }
+.social-btn { width: 100%; }
+.social-discord { background: #5865f2; color: #fff; }
+.social-twitch { background: #9146ff; color: #fff; }
+.social-google { background: #fff; color: #1f1f1f; }

@@ -1,0 +1,14 @@
+{% load socialaccount %}
+{% get_providers as providers %}
+{% if providers %}
+<div class="social-login">
+  <p class="muted">або увійди через</p>
+  {% for provider in providers %}
+  {# POST, а не посилання: так сторонній сайт не може тихо запустити вхід #}
+  <form method="post" action="{% provider_login_url provider.id process='login' next=next %}">
+    {% csrf_token %}
+    <button class="btn social-btn social-{{ provider.id }}" type="submit">{{ provider.name }}</button>
+  </form>
+  {% endfor %}
+</div>
+{% endif %}

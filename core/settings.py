@@ -66,6 +66,12 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'allauth',
+    'allauth.account',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.discord',
+    'allauth.socialaccount.providers.google',
+    'allauth.socialaccount.providers.twitch',
     'quiz',
 ]
 
@@ -79,6 +85,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
 ]
 
 ROOT_URLCONF = 'core.urls'
@@ -127,7 +134,10 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 # Вхід паролем із блокуванням після 5 невдалих спроб на 15 хв: адмінка доступна й через тунель
-AUTHENTICATION_BACKENDS = ['quiz.login_throttle.ThrottledModelBackend']
+AUTHENTICATION_BACKENDS = [
+    'quiz.login_throttle.ThrottledModelBackend',
+    'allauth.account.auth_backends.AuthenticationBackend',
+]
 
 LANGUAGE_CODE = 'uk'
 TIME_ZONE = 'Europe/Kyiv'
@@ -164,6 +174,21 @@ LOGIN_REDIRECT_URL = 'profile'
 LOGOUT_REDIRECT_URL = 'home'
 # Реєстрація авторів квізів. False — нові акаунти створюються лише в адмінці
 REGISTRATION_OPEN = env_flag('REGISTRATION_OPEN', 'True')
+
+# Вхід через Google, Discord і Twitch. Кнопка сервісу зʼявляється, лише коли в .env є його ключі
+SOCIALACCOUNT_PROVIDERS = {
+    provider: {'APP': {'client_id': os.environ[f'{prefix}_CLIENT_ID'].strip(),
+                       'secret': os.environ.get(f'{prefix}_SECRET', '').strip()}}
+    for provider, prefix in (('google', 'GOOGLE'), ('discord', 'DISCORD'), ('twitch', 'TWITCH'))
+    if os.environ.get(f'{prefix}_CLIENT_ID', '').strip()
+}
+ACCOUNT_ADAPTER = 'quiz.social.AccountAdapter'
+SOCIALACCOUNT_ADAPTER = 'quiz.social.SocialAccountAdapter'
+# Пошту сайт не надсилає, тож і не перевіряє. Акаунти за поштою не зʼєднуються: інакше чужий сервіс
+# з тією самою адресою відкрив би доступ до акаунта
+ACCOUNT_EMAIL_VERIFICATION = 'none'
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = False
+SOCIALACCOUNT_AUTO_SIGNUP = True
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
@@ -218,6 +243,8 @@ UNFOLD = {
 # На хостингу за HTTPS: лише захищені куки й переадресація. Локально й через тунель вимкнено,
 # бо ведучий заходить на http://localhost
 if env_flag('HTTPS_ONLY'):
+    # Адреса повернення після входу через Google, Discord чи Twitch теж має бути https
+    ACCOUNT_DEFAULT_HTTP_PROTOCOL = 'https'
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SECURE_SSL_REDIRECT = True
     SESSION_COOKIE_SECURE = True

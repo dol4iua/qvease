@@ -9,6 +9,7 @@
     {% include 'quiz/_form.html' %}
     <button class="btn btn-primary" type="submit">Увійти</button>
   </form>
+  {% include 'registration/_social.html' %}
   <a href="{% url 'signup' %}">Ще немає акаунта? Зареєструйся</a>
 </main>
 {% endblock %}
