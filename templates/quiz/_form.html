@@ -4,6 +4,6 @@
     {{ field.label }}
     {{ field }}
   </label>
-  {% if field.help_text %}<p class="field-help">{{ field.help_text|safe }}</p>{% endif %}
+  {% if field.help_text %}<div class="field-help">{{ field.help_text|safe }}</div>{% endif %}
   {% for error in field.errors %}<p class="error" role="alert">{{ error }}</p>{% endfor %}
 {% endfor %}

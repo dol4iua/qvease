@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block title %}Сторінку не знайдено{% endblock %}
+{% block content %}
+<main class="center-page">
+  <p class="not-found-code">404</p>
+  <h1>Сторінку не знайдено</h1>
+  <p class="muted auth-lead">Можливо, посилання застаріло або кімнату вже видалено.</p>
+  <a class="btn btn-primary" href="{% url 'home' %}">На головну</a>
+</main>
+{% endblock %}

@@ -6,7 +6,6 @@ from . import game
 from .models import Profile
 
 SOCIAL_HOSTS = {
-    'twitch': ('twitch.tv',),
     'youtube': ('youtube.com', 'youtu.be'),
     'tiktok': ('tiktok.com',),
 }
@@ -51,10 +50,10 @@ class RoomForm(forms.Form):
 class ProfileForm(forms.ModelForm):
     class Meta:
         model = Profile
-        fields = ('nickname', 'twitch', 'youtube', 'tiktok')
+        # Twitch не вписується вручну: його ставить підключення акаунта Twitch (див. views.profile)
+        fields = ('nickname', 'youtube', 'tiktok')
         # Звичайне поле, бо браузер у полі url відмовляє посиланню без https://, а сервер допише його сам
         widgets = {
-            'twitch': forms.TextInput(attrs={'inputmode': 'url', 'placeholder': 'twitch.tv/твій_канал'}),
             'youtube': forms.TextInput(attrs={'inputmode': 'url', 'placeholder': 'youtube.com/@твій_канал'}),
             'tiktok': forms.TextInput(attrs={'inputmode': 'url', 'placeholder': 'tiktok.com/@твій_канал'}),
         }

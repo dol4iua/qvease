@@ -6,6 +6,7 @@ from functools import wraps
 from pathlib import Path
 from urllib.parse import urlencode
 
+from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login
@@ -174,6 +175,13 @@ def signup(request):
 @login_required
 def profile(request):
     record, _ = Profile.objects.get_or_create(user=request.user)
+    # Посилання на Twitch лише з підключеного акаунта, щоб ніхто не видав себе за чужого стрімера
+    twitch = SocialAccount.objects.filter(user=request.user, provider='twitch').first()
+    login_name = twitch.extra_data.get('login') if twitch else ''
+    twitch_url = f'https://twitch.tv/{login_name}' if login_name else ''
+    if record.twitch != twitch_url:
+        record.twitch = twitch_url
+        record.save(update_fields=['twitch'])
     form = ProfileForm(request.POST or None, instance=record)
     if request.method == 'POST' and form.is_valid():
         form.save()
@@ -181,6 +189,8 @@ def profile(request):
         return redirect('profile')
     return render(request, 'quiz/profile.html', {
         'form': form,
+        'twitch_url': twitch_url,
+        'twitch_enabled': 'twitch' in settings.SOCIALACCOUNT_PROVIDERS,
         'own': _with_counts(Quiz.objects.filter(author=request.user)).prefetch_related('tags'),
     })
 

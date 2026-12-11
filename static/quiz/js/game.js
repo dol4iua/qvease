@@ -53,10 +53,10 @@ class Game {
     // Поле ставки чи відповіді супер гри живе між оновленнями, щоб не губився набраний текст
     this.finalForm = null;
 
-    this.topbarMount = h('div');
+    this.topbarMount = h('div', { class: 'game-top' });
     this.stageMount = h('div', { class: 'stage' });
-    this.actionMount = h('div');
-    this.scoresMount = h('div');
+    this.actionMount = h('div', { class: 'game-actions' });
+    this.scoresMount = h('div', { class: 'game-scores' });
     this.chatList = h('div', { class: 'chat-list', 'aria-live': 'polite' });
     this.chatInput = h('input', { maxlength: 300, placeholder: 'Напиши відповідь або повідомлення', 'aria-label': 'Повідомлення' });
 

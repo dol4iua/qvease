@@ -13,6 +13,8 @@ from datetime import timedelta
 from io import StringIO
 from unittest.mock import patch
 
+from allauth.socialaccount.models import SocialAccount
+
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -2451,19 +2453,21 @@ class ProfileTests(TestCase):
         self.assertRedirects(self.client.get('/quizzes'), '/profile')
 
     def test_socials_are_saved_and_shown_in_catalog(self):
+        SocialAccount.objects.create(user=self.user, provider='twitch', uid='1', extra_data={'login': 'streamer'})
         response = self.client.post('/profile', {
-            'twitch': 'https://www.twitch.tv/streamer',
+            'twitch': 'https://twitch.tv/typed-by-hand',
             'youtube': 'youtube.com/@channel',
             'tiktok': '',
         })
         self.assertRedirects(response, '/profile')
         record = Profile.objects.get(user=self.user)
         self.assertEqual(record.youtube, 'https://youtube.com/@channel')
+        self.assertEqual(record.twitch, 'https://twitch.tv/streamer')
         quiz = make_quiz(self.user, title='Публічний')
         quiz.is_public = True
         quiz.save()
         home = Client().get('/')
-        self.assertContains(home, 'href="https://www.twitch.tv/streamer"')
+        self.assertContains(home, 'href="https://twitch.tv/streamer"')
         self.assertContains(home, 'rel="noopener noreferrer nofollow ugc"')
         self.assertNotContains(home, 'TikTok')
 
@@ -2478,17 +2482,47 @@ class ProfileTests(TestCase):
 
     def test_social_links_only_for_their_sites(self):
         bad = {
-            'twitch': 'https://evil.example/twitch.tv',
             'youtube': 'https://youtube.com.evil.example/',
             'tiktok': 'https://tiktok.com@evil.example/',
         }
         form = ProfileForm(bad)
         self.assertFalse(form.is_valid())
         self.assertEqual(set(form.errors), set(bad))
-        for value in ('http://twitch.tv/x', 'javascript:alert(1)', 'ftp://twitch.tv/x'):
-            self.assertIn('twitch', ProfileForm({'twitch': value}).errors, value)
+        for value in ('http://youtube.com/x', 'javascript:alert(1)', 'ftp://youtube.com/x'):
+            self.assertIn('youtube', ProfileForm({'youtube': value}).errors, value)
         for field, value in (('youtube', 'https://youtu.be/abc'), ('tiktok', 'https://www.tiktok.com/@me')):
             self.assertTrue(ProfileForm({field: value}).is_valid(), value)
+
+    def test_twitch_is_not_typed_by_hand(self):
+        self.client.post('/profile', {'twitch': 'https://twitch.tv/someone-famous'})
+        self.assertEqual(Profile.objects.get(user=self.user).twitch, '')
+        self.assertNotContains(self.client.get('/profile'), 'name="twitch"')
+
+    def test_disconnected_twitch_disappears(self):
+        Profile.objects.create(user=self.user, twitch='https://twitch.tv/old')
+        self.client.get('/profile')
+        self.assertEqual(Profile.objects.get(user=self.user).twitch, '')
+
+    @override_settings(SOCIALACCOUNT_PROVIDERS={'twitch': {'APP': {'client_id': 'id', 'secret': 's'}}})
+    def test_profile_offers_twitch_connect(self):
+        page = self.client.get('/profile')
+        self.assertContains(page, 'action="/accounts/twitch/login/?process=connect&amp;next=%2Fprofile"')
+        SocialAccount.objects.create(user=self.user, provider='twitch', uid='1', extra_data={'login': 'me'})
+        page = self.client.get('/profile')
+        self.assertContains(page, 'href="https://twitch.tv/me"')
+        self.assertNotContains(page, 'Підключити Twitch')
+
+    def test_unverified_twitch_cleared_by_migration(self):
+        import importlib
+        from django.apps import apps as global_apps
+        migration = importlib.import_module('quiz.migrations.0013_clear_unverified_twitch')
+        other = User.objects.create_user('verified', password='x')
+        Profile.objects.create(user=self.user, twitch='https://twitch.tv/fake')
+        Profile.objects.create(user=other, twitch='https://twitch.tv/verified')
+        SocialAccount.objects.create(user=other, provider='twitch', uid='2', extra_data={'login': 'verified'})
+        migration.clear_unverified(global_apps, None)
+        self.assertEqual(Profile.objects.get(user=self.user).twitch, '')
+        self.assertEqual(Profile.objects.get(user=other).twitch, 'https://twitch.tv/verified')
 
     def test_foreign_profile_is_not_changed(self):
         other = User.objects.create_user('other', password='x')
@@ -3142,3 +3176,48 @@ class LaunchFilesTests(TestCase):
         # Режим розробки показує подробиці помилок, тому в мережу його не відкриваємо
         content = (settings.BASE_DIR / 'scripts' / 'run_dev.ps1').read_text(encoding='utf-8-sig')
         self.assertIn('runserver 127.0.0.1:3000', content)
+
+
+class RedesignTests(TestCase):
+    def styles(self):
+        return (settings.BASE_DIR / 'static' / 'quiz' / 'style.css').read_text(encoding='utf-8')
+
+    def test_all_colors_live_in_root_variables(self):
+        styles = self.styles()
+        root_end = styles.index('}', styles.index(':root'))
+        rest = styles[root_end:]
+        self.assertEqual(re.findall(r'#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(', rest), [])
+
+    def test_interactive_elements_have_all_states(self):
+        styles = self.styles()
+        self.assertIn(':focus-visible', styles)
+        for selector in ('.btn', '.buzz', 'button.tag', '.link-button', '.editor-theme-tools button'):
+            for state in (':hover', ':active', ':disabled'):
+                self.assertIn(selector + state, styles, selector + state)
+
+    def test_touch_targets_are_at_least_44px(self):
+        self.assertIn('--tap: 44px;', self.styles())
+
+    def test_phone_layout_moves_game_actions_to_bottom(self):
+        script = (settings.BASE_DIR / 'static' / 'quiz' / 'js' / 'game.js').read_text(encoding='utf-8')
+        for name in ('game-top', 'game-actions', 'game-scores'):
+            self.assertIn(f"class: '{name}'", script)
+        phone = self.styles().split('@media (max-width: 720px)')[1]
+        self.assertIn('.game-body, .game-main { display: contents; }', phone)
+        self.assertIn('.game-actions { order: 5; }', phone)
+
+    def test_pages_have_skip_link(self):
+        page = Client().get('/')
+        self.assertContains(page, 'class="skip-link" href="#content"')
+        self.assertContains(page, 'id="content"')
+
+    def test_unknown_page_uses_site_layout(self):
+        page = Client().get('/no-such-page')
+        self.assertContains(page, 'Сторінку не знайдено', status_code=404)
+        self.assertContains(page, 'class="center-page"', status_code=404)
+        self.assertContains(page, 'class="site-nav"', status_code=404)
+
+    def test_password_help_list_stays_inside_hint(self):
+        # Список у <p> браузер виносить за межі абзацу, і підказка втрачає приглушений стиль
+        page = Client().get('/signup').content.decode()
+        self.assertIn('<div class="field-help"><ul>', page)

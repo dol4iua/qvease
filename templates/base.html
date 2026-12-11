@@ -8,10 +8,11 @@
   <link rel="icon" href="{% static 'quiz/favicon.svg' %}" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@700&display=swap">
   <link rel="stylesheet" href="{% static 'quiz/style.css' %}">
 </head>
 <body>
+  <a class="skip-link" href="#content">Перейти до змісту</a>
   {% block nav %}
   {% with current=request.resolver_match.url_name %}
   <header class="site-nav">
@@ -50,7 +51,7 @@
   {% endwith %}
   {% endblock %}
   {% for message in messages %}<p class="flash">{{ message }}</p>{% endfor %}
-  {% block content %}{% endblock %}
+  <div id="content" tabindex="-1">{% block content %}{% endblock %}</div>
   {% block scripts %}{% endblock %}
 </body>
 </html>
