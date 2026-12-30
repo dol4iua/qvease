@@ -1,5 +1,6 @@
 """Налаштування квізу. Усе змінне читається з .env, зразок у .env.example."""
 
+import hashlib
 import os
 import socket
 from pathlib import Path
@@ -144,7 +145,19 @@ TIME_ZONE = 'Europe/Kyiv'
 USE_I18N = True
 USE_TZ = True
 
-STATIC_URL = '/static/'
+
+def static_version(folder):
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob('*')):
+        if path.is_file():
+            digest.update(path.relative_to(folder).as_posix().encode() + b'\0' + path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+# Cloudflare дозволяє браузеру 4 години не перепитувати про скрипти й стилі, хоч би що просив сайт.
+# Відбиток вмісту в адресі змінюється з кожним оновленням, тому старий код не лишається. Він стоїть на місці теки,
+# а не наприкінці адреси: так нову адресу отримують і скрипти, що завантажують один одного через import
+STATIC_URL = f"/static/{static_version(BASE_DIR / 'static')}/"
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATIC_ROOT.mkdir(exist_ok=True)  # WhiteNoise попереджає, якщо папки немає
 STATICFILES_DIRS = [BASE_DIR / 'static']
@@ -154,8 +167,7 @@ WHITENOISE_MAX_AGE = 0
 
 
 def static_cache_headers(headers, path, url):
-    # Cloudflare замінює max-age=0 на 4 години, і браузер довго працював би зі старим кодом сайту.
-    # no-cache дозволяє зберігати файл, але перед використанням браузер звіряє його із сервером
+    # Без Cloudflare: no-cache дозволяє зберігати файл, але перед використанням браузер звіряє його із сервером
     headers['Cache-Control'] = 'no-cache'
 
 

@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import timedelta
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from allauth.socialaccount.models import SocialAccount
@@ -27,6 +28,8 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
+
+from core.settings import static_version
 
 from . import editor, game, rooms
 from .game import GameError
@@ -2953,17 +2956,35 @@ class NginxConfigTests(TestCase):
 
 class StaticFilesTests(TestCase):
     def test_browser_must_recheck_site_code(self):
-        # Інакше після оновлення сайту Cloudflare лишає в браузері старий код на 4 години
-        for path in ('/static/quiz/js/editor.js', '/static/quiz/js/game.js', '/static/quiz/style.css'):
-            response = self.client.get(path)
+        for path in ('quiz/js/editor.js', 'quiz/js/game.js', 'quiz/style.css'):
+            response = self.client.get(settings.STATIC_URL + path)
             self.assertEqual(response.status_code, 200, path)
             self.assertEqual(response['Cache-Control'], 'no-cache', path)
             self.assertTrue(response['ETag'], path)
 
     def test_unchanged_file_is_not_sent_again(self):
-        first = self.client.get('/static/quiz/style.css')
-        second = self.client.get('/static/quiz/style.css', headers={'If-None-Match': first['ETag']})
+        first = self.client.get(settings.STATIC_URL + 'quiz/style.css')
+        second = self.client.get(settings.STATIC_URL + 'quiz/style.css', headers={'If-None-Match': first['ETag']})
         self.assertEqual(second.status_code, 304)
+
+    def test_every_update_changes_address_of_scripts(self):
+        # Інакше після оновлення сайту Cloudflare лишає в браузері старий код на 4 години
+        self.assertEqual(settings.STATIC_URL, f"/static/{static_version(settings.BASE_DIR / 'static')}/")
+        self.assertContains(self.client.get('/'), f'href="{settings.STATIC_URL}quiz/style.css"')
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / 'js' / 'game.js'
+            script.parent.mkdir()
+            script.write_text('old', encoding='utf-8')
+            old = static_version(Path(folder))
+            self.assertEqual(static_version(Path(folder)), old)
+            script.write_text('new', encoding='utf-8')
+            self.assertNotEqual(static_version(Path(folder)), old)
+
+    def test_scripts_import_each_other_by_relative_address(self):
+        # Лише так відбиток в адресі першого скрипту переходить на решту
+        for path in (settings.BASE_DIR / 'static/quiz/js').glob('*.js'):
+            for address in re.findall(r"^import .* from '(.+)';", path.read_text(encoding='utf-8'), re.M):
+                self.assertTrue(address.startswith('./'), f'{path.name}: {address}')
 
 
 class CiCdFilesTests(TestCase):
