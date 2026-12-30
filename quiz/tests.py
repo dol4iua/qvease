@@ -118,8 +118,7 @@ class GameRulesTests(TestCase):
         room, a, b = make_game()
         game.host_action(room, {'type': 'open', 't': 0, 'q': 0})
         press(room, a)
-        with self.assertRaises(GameError):
-            press(room, b)
+        press(room, b)  # спізніле натискання лише показує різницю в часі
         self.assertEqual(room.current.buzzer, a.id)
 
     def test_answer_hidden_from_player_until_revealed(self):
@@ -537,8 +536,7 @@ class PingCompensationTests(TestCase):
         self.assertEqual(room.current.buzzer, b.id)  # 101.24 - 0.25 менше за 101.00
         room, a, b = self.open_game(ping_a=0, ping_b=30)
         game.buzz(room, a, now=101.00)
-        with self.assertRaises(GameError):
-            game.buzz(room, b, now=101.25)  # вікно вже закрите, і поправка не допоможе
+        game.buzz(room, b, now=101.25)  # вікно вже закрите, і поправка не допоможе
         self.assertEqual(room.current.buzzer, a.id)
 
     def test_chat_shows_order_gap_and_ping(self):
@@ -554,6 +552,48 @@ class PingCompensationTests(TestCase):
             {'name': 'Аня', 'gapMs': 50, 'pingMs': 20, 'travelMs': None, 'reactionMs': None},
         ])
         self.assertEqual(log[0]['time'], 101.25)
+
+    def race(self, room, player, now):
+        return [(e['name'], e['gapMs']) for e in game.view_for(room, 'player', player.id, now=now)['current']['race']]
+
+    def test_everyone_sees_how_much_faster_winner_was(self):
+        room, a, b = self.open_game(ping_a=0.02, ping_b=0.12)
+        game.buzz(room, a, now=101.00)
+        game.buzz(room, b, now=101.05)
+        self.assertEqual(self.race(room, a, 101.1), [])  # поки переможця не обрано, ніхто нічого не бачить
+        game.settle_buzz(room, 101.25)
+        self.assertEqual(self.race(room, a, 101.3), [('Богдан', 0), ('Аня', 50)])
+        game.host_action(room, {'type': 'wrong'}, now=102)
+        self.assertEqual(self.race(room, a, 102), [])
+
+    def test_late_press_is_shown_but_does_not_change_winner(self):
+        room, a, b = self.open_game()
+        c = game.add_player(room, 'Віра')
+        game.buzz(room, a, now=101.00)
+        game.buzz(room, c, now=101.90)
+        game.buzz(room, b, now=101.60)
+        game.buzz(room, b, now=101.95)  # друге натискання того самого гравця нічого не міняє
+        self.assertEqual(self.race(room, a, 102), [('Аня', 0), ('Богдан', 600), ('Віра', 900)])
+        self.assertEqual(room.current.buzzer, a.id)
+        # Спроба тих, хто спізнився, лишається: після помилки вони можуть відповідати
+        game.host_action(room, {'type': 'wrong'}, now=102)
+        press(room, b, now=103)
+        self.assertEqual(self.race(room, a, 103), [('Богдан', 0)])
+
+    def test_press_after_late_window_or_used_attempt_is_rejected(self):
+        room, a, b = self.open_game()
+        press(room, a, now=101)
+        with self.assertRaises(GameError):
+            game.buzz(room, b, now=101.1 + game.LATE_PRESS_SECONDS)
+        game.host_action(room, {'type': 'wrong'}, now=104)
+        press(room, b, now=105)
+        with self.assertRaises(GameError):
+            game.buzz(room, a, now=105.1)
+
+    def test_browser_shows_race_to_host_and_players(self):
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        self.assertEqual(script.count('this.renderRace(),'), 2)
+        self.assertIn(f'const LATE_PRESS_MS = {game.LATE_PRESS_SECONDS * 1000};', script)
 
     def test_chat_says_when_ping_is_unknown(self):
         room, a, _ = self.open_game()
@@ -3520,6 +3560,15 @@ class HostMediaControlTests(TestCase):
         self.assertEqual(script.count('createOscillator'), chime.count('createOscillator'))
         self.assertIn('storageSet(SOUNDS_OFF_KEY', script)
         self.assertIn('this.renderSoundToggle(),', script)
+
+    def test_closing_buttons_stand_apart(self):
+        # «Показати відповідь» не можна скасувати, тож поруч із «Запустити» її легко натиснути випадково
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        styles = (settings.BASE_DIR / 'static/quiz/style.css').read_text(encoding='utf-8')
+        closing = script.split('  renderClosing(only) {')[1].split('\n  }')[0]
+        for action in ("type: 'reveal'", "'До табло без показу'"):
+            self.assertEqual((script.count(action), closing.count(action)), (1, 1), action)
+        self.assertRegex(styles, r'\.controls-closing \{[^}]*margin-left: 80px')
 
     def test_player_card_loads_history(self):
         script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')

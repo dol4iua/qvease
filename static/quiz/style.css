@@ -847,6 +847,8 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 
 .controls-status { font-weight: 600; flex-basis: 100%; text-align: center; }
 .controls .btn { min-height: 52px; font-size: 16px; padding: 10px 22px; }
+.race { flex-basis: 100%; margin-bottom: 8px; text-align: center; font-weight: 600; font-size: 18px; color: var(--accent-text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.controls-closing { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 40px; margin-left: 80px; }
 
 .buzz-area {
   padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
@@ -872,7 +874,8 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .buzz:hover:not(:disabled) { background: var(--accent-hover); }
 .buzz:active:not(:disabled) { background: var(--accent-active); transform: scale(.985); }
 .buzz:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.buzz:disabled { background: var(--surface-2); color: var(--muted); font-size: 20px; font-weight: 600; letter-spacing: 0; }
+/* Відповідає вже інший: натискання лише покаже, скільки забракло, тож кнопка виглядає закритою */
+.buzz:disabled, .buzz.is-late, .buzz.is-late:hover { background: var(--surface-2); color: var(--muted); font-size: 20px; font-weight: 600; letter-spacing: 0; }
 .buzz.is-mine:disabled { background: var(--good); color: var(--on-accent); }
 
 /* Відео й музика: перемотування для всіх у ведучого, гучність у кожного своя */
@@ -1063,6 +1066,8 @@ dialog::backdrop { background: var(--backdrop); }
   .stage { order: 3; }
   .chat { order: 4; width: auto; height: 120px; flex-shrink: 0; border-left: 0; border-top: 1px solid var(--line); }
   .game-media { order: 3; }
+  .controls-closing { flex-basis: 100%; flex-wrap: nowrap; gap: 16px; margin: 20px 0 0; }
+  .controls-closing .btn { padding: 10px 8px; font-size: 14px; }
   .game-actions { order: 5; }
   .media-bar { flex-wrap: wrap; gap: 4px 8px; padding: 4px 12px; }
   .media-bar .media-seek { flex-basis: 64px; }

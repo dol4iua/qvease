@@ -20,6 +20,8 @@ function clientNow() {
 }
 const ANSWER_SECONDS = [0, 10, 15, 20, 30, 45, 60, 90, 120];
 const TIMER_TICK_MS = 200;
+// Стільки ж сервер приймає натискання тих, хто спізнився
+const LATE_PRESS_MS = 2000;
 const TIMER_LOW_SECONDS = 5;
 
 export function gamePage(code, role) {
@@ -109,7 +111,7 @@ class Game {
       document.addEventListener('keydown', (event) => {
         // Пробіл у полі чату чи відповіді супер гри — це просто пробіл
         if (event.target.matches('input:not([type=range]), textarea')) return;
-        if (event.code === 'Space' && !event.repeat && this.canBuzz()) {
+        if (event.code === 'Space' && !event.repeat && (this.canBuzz() || this.canPressLate())) {
           event.preventDefault();
           this.buzz();
         }
@@ -216,6 +218,7 @@ class Game {
   playBuzzSound() {
     const phase = this.state.current?.phase ?? null;
     if (phase === 'buzzed' && this.prevPhase !== 'buzzed') {
+      this.buzzedAt = performance.now();
       this.chime();
       if (this.state.current.buzzer === this.state.me) this.chatInput.focus();
     }
@@ -267,6 +270,13 @@ class Game {
     );
   }
 
+  // Відповідає вже інший, але натискання ще рахується, щоб показати, скільки забракло
+  canPressLate() {
+    const cur = this.state?.current;
+    return Boolean(cur && cur.phase === 'buzzed' && !cur.gift && !cur.lockedOut.includes(this.state.me)
+      && cur.race.every((entry) => entry.id !== this.state.me) && performance.now() - this.buzzedAt < LATE_PRESS_MS);
+  }
+
   // Звідки рахувати реакцію: питання вже повністю видно й кнопка відкрита. Для відео чіткого старту немає
   syncReady() {
     const cur = this.state?.current;
@@ -277,6 +287,7 @@ class Game {
   }
 
   async buzz() {
+    if (!this.canBuzz() && !this.canPressLate()) return;
     this.error = '';
     const pressedAt = clientNow();
     const reactionMs = this.readyAt === null ? null : performance.now() - this.readyAt;
@@ -1050,6 +1061,16 @@ class Game {
     ];
   }
 
+  // Ці кнопки закривають питання, і скасувати це не можна. Тому вони стоять осторонь від решти
+  renderClosing(only) {
+    return h('div', { class: 'controls-closing' },
+      only === 'close' ? null
+        : h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
+      only === 'reveal' ? null
+        : h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+    );
+  }
+
   renderHostControls() {
     const cur = this.state.current;
     const points = Math.abs(cur.gift?.stake ?? cur.points);
@@ -1057,12 +1078,13 @@ class Game {
     if (cur.phase === 'gift') {
       return h('div', { class: 'controls' },
         ...this.renderGiftActions(cur.gift, true),
-        h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+        this.renderClosing('close'),
       );
     }
     if (cur.phase === 'buzzed') {
       return h('div', { class: 'controls' },
         h('div', { class: 'controls-status' }, `Відповідає ${this.playerName(cur.buzzer)}`),
+        this.renderRace(),
         h('button', { class: 'btn btn-good', onClick: () => this.send({ type: 'correct' }) },
           `Правильно ${positive ? '+' : '−'}${points}`),
         h('button', { class: 'btn btn-bad', onClick: () => this.send({ type: 'wrong' }) },
@@ -1073,16 +1095,14 @@ class Game {
     }
     if (cur.phase === 'open' && cur.waiting) {
       return this.renderStartControls(cur,
-        h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
-        h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+        this.renderClosing(),
       );
     }
     if (cur.phase === 'open' && cur.loading) {
       return h('div', { class: 'controls' },
         h('div', { class: 'controls-status' }, `Чекаємо, поки завантажать файл: ${cur.loadingNames.join(', ')}`),
         h('button', { class: 'btn btn-primary', onClick: () => this.send({ type: 'startNow' }) }, 'Почати зараз'),
-        h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
-        h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+        this.renderClosing(),
       );
     }
     if (cur.phase === 'open' && cur.gift) {
@@ -1097,7 +1117,7 @@ class Game {
         cur.kind === 'text' && cur.text.length < cur.textLength
           ? h('button', { class: 'btn', onClick: () => this.send({ type: 'showText' }) }, 'Показати весь текст')
           : null,
-        h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
+        this.renderClosing('reveal'),
       );
     }
     if (cur.phase === 'open') {
@@ -1114,13 +1134,26 @@ class Game {
         cur.kind === 'text' && cur.text.length < cur.textLength
           ? h('button', { class: 'btn', onClick: () => this.send({ type: 'showText' }) }, 'Показати весь текст')
           : null,
-        h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
-        h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
+        this.renderClosing(),
       );
     }
     return h('div', { class: 'controls' },
       h('button', { class: 'btn btn-primary', onClick: () => this.send({ type: 'close' }) }, 'До табло'),
     );
+  }
+
+  // Наскільки той, хто відповідає, випередив решту
+  renderRace() {
+    const { race } = this.state.current;
+    if (race.length < 2) return null;
+    const seconds = (entry) => `${(entry.gapMs / 1000).toFixed(3).replace('.', ',')}\u00a0с`;
+    const [winner, ...others] = race;
+    const mine = others.find((entry) => entry.id === this.state.me);
+    const list = others.map((entry) => `${entry.name} +${seconds(entry)}`).join(', ');
+    let text = `${winner.name} швидше! ${list}`;
+    if (winner.id === this.state.me) text = `Ти швидше! ${list}`;
+    else if (mine) text = `${winner.name} швидше! Тобі забракло ${seconds(mine)}`;
+    return h('div', { class: 'race', role: 'status' }, text);
   }
 
   renderBuzzer() {
@@ -1158,10 +1191,12 @@ class Game {
     } else {
       label = 'ВІДПОВІСТИ';
     }
+    const late = this.canPressLate();
     return h('div', { class: 'buzz-area' },
+      this.renderRace(),
       h('button', {
-        class: `buzz${mine ? ' is-mine' : ''}`,
-        disabled: !this.canBuzz(),
+        class: `buzz${mine ? ' is-mine' : ''}${late ? ' is-late' : ''}`,
+        disabled: !this.canBuzz() && !late,
         onClick: () => this.buzz(),
       }, label),
     );

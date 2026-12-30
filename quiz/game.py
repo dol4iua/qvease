@@ -23,6 +23,8 @@ DEFAULT_ANSWER_SECONDS = 20  # 0 вимикає таймер
 # Поправка не більша за вікно: натискання, що прийшло вже після вікна, не може перемогти чесно.
 BUZZ_WINDOW_SECONDS = 0.25
 MAX_PING_COMPENSATION = BUZZ_WINDOW_SECONDS
+# Хто натиснув уже після вікна, відповідати не буде, але ще стільки часу всі бачать, наскільки він спізнився
+LATE_PRESS_SECONDS = 2
 LATENCY_SAMPLES = 7
 # Годинники звірені неідеально, тому час із браузера може бути трохи пізнішим за прихід на сервер
 CLOCK_TOLERANCE_SECONDS = 0.05
@@ -86,6 +88,10 @@ class Current:
     # Вікно натискань: хто встиг натиснути й коли натискання прийшло на сервер
     pressed: list = field(default_factory=list)
     window_ends: float | None = None
+    # Хто й на скільки спізнився за тим, хто відповідає: [{id, name, gapMs}], переможець перший
+    race: list = field(default_factory=list)
+    race_started: float | None = None  # поправлений час натискання переможця
+    race_ends: float | None = None
     # Гравці, чий браузер ще завантажує файл питання. Поки список не порожній, показ і кнопка стоять
     loading: list = field(default_factory=list)
     loading_until: float | None = None
@@ -528,11 +534,39 @@ def _press(room, player, now, client_time, reaction_ms):
     return {'id': player.id, 'at': now, 'claimed': trusted, 'reactionMs': round(reaction_ms) if valid_reaction else None}
 
 
+def _pressed_at(room, press):
+    # Гравець бачить питання із запізненням і його натискання йде із запізненням: разом це цілий пінг.
+    # Точний час із браузера вже прибрав шлях натискання, тому лишається половина пінгу
+    ping = ping_of(find_player(room, press['id']))
+    earliest = press['at'] - MAX_PING_COMPENSATION
+    if press['claimed'] is None:
+        return press['at'] - min(ping, MAX_PING_COMPENSATION)
+    return max(press['claimed'] - ping / 2, earliest)
+
+
+def _add_to_race(room, player, press):
+    race = room.current.race
+    gap = max(0, _pressed_at(room, press) - room.current.race_started)
+    race.append({'id': player.id, 'name': player.name, 'gapMs': round(gap * 1000)})
+    # Переможця вже обрано, тож він лишається першим за будь-якої поправки
+    race[1:] = sorted(race[1:], key=lambda entry: entry['gapMs'])
+
+
+def _is_late_press(room, player, now):
+    cur = room.current
+    return bool(cur and cur.phase == 'buzzed' and cur.race_ends is not None and now <= cur.race_ends
+                and not cur.gift_to and player.id not in cur.locked_out)
+
+
 def buzz(room, player, now=None, client_time=None, reaction_ms=None):
     now = time.time() if now is None else now
     if room.finished:
         raise GameError('Гру завершено', 409)
     settle_buzz(room, now)
+    if _is_late_press(room, player, now):
+        if all(entry['id'] != player.id for entry in room.current.race):
+            _add_to_race(room, player, _press(room, player, now, client_time, reaction_ms))
+        return
     cur = _require_phase(room, 'open')
     if cur.gift_to and player.id != cur.gift_to:
         raise GameError('Це питання-дарунок: відповідає гравець, якому його подарували', 409)
@@ -563,13 +597,7 @@ def settle_buzz(room, now, force=False):
         return False
 
     def pressed_at(press):
-        # Гравець бачить питання із запізненням і його натискання йде із запізненням: разом це цілий пінг.
-        # Точний час із браузера вже прибрав шлях натискання, тому лишається половина пінгу
-        ping = ping_of(find_player(room, press['id']))
-        earliest = press['at'] - MAX_PING_COMPENSATION
-        if press['claimed'] is None:
-            return press['at'] - min(ping, MAX_PING_COMPENSATION)
-        return max(press['claimed'] - ping / 2, earliest)
+        return _pressed_at(room, press)
 
     order = sorted(cur.pressed, key=pressed_at)
     presses = []
@@ -584,6 +612,11 @@ def settle_buzz(room, now, force=False):
             'reactionMs': press['reactionMs'],
         })
     _add_buzz_log(room, presses, now)
+    cur.race = []
+    cur.race_started = pressed_at(order[0])
+    cur.race_ends = now + LATE_PRESS_SECONDS
+    for press in order:
+        _add_to_race(room, find_player(room, press['id']), press)
     cur.buzzer = order[0]['id']
     cur.pressed = []
     cur.window_ends = None
@@ -1085,6 +1118,7 @@ def _current_view(room, role, player_id, now):
         'timerStartsIn': None if start is None else max(0, start - now),
         'phase': cur.phase,
         'buzzer': cur.buzzer,
+        'race': cur.race if cur.phase == 'buzzed' else [],
         'lockedOut': list(cur.locked_out),
         'last': cur.last,
         'loadKey': _used_key(room, cur.t, cur.q),
