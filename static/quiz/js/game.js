@@ -28,6 +28,21 @@ export function gamePage(code, role) {
   new Game(code, role, token).start();
 }
 
+// Значок у кутку комірки: усі бачать, що на них чекає файл, а не текст. Текстове питання без значка
+const CELL_ICONS = {
+  image: ['картинка', '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 6"/>'],
+  video: ['відео', '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/>'],
+  audio: ['музика або звук', '<path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>'],
+};
+
+const cellIcon = (kind) => {
+  if (!CELL_ICONS[kind]) return null;
+  const [name, shapes] = CELL_ICONS[kind];
+  const el = h('span', { class: 'cell-kind', role: 'img', 'aria-label': name, title: name });
+  el.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${shapes}</svg>`;
+  return el;
+};
+
 class Game {
   constructor(code, role, token) {
     this.code = code;
@@ -453,14 +468,15 @@ class Game {
         const label = formatScore(cell.points);
         const props = { class: `cell${cell.used ? ' is-used' : ''}${cell.gift ? ' is-gift' : ''}` };
         if (isHost) {
-          props['aria-label'] = `${theme.name}: ${label}${cell.gift ? ', дарунок' : ''}${cell.used ? ', уже зіграно' : ''}`;
+          props['aria-label'] = `${theme.name}: ${label}${CELL_ICONS[cell.kind] ? `, ${CELL_ICONS[cell.kind][0]}` : ''}`
+            + `${cell.gift ? ', дарунок' : ''}${cell.used ? ', уже зіграно' : ''}`;
           props.onClick = () => {
             if (cell.used && !confirm('Це питання вже зіграно. Відкрити його ще раз?')) return;
             this.send({ type: 'open', t, q });
           };
-          cells.push(h('button', props, label));
+          cells.push(h('button', props, label, cellIcon(cell.kind)));
         } else {
-          cells.push(h('div', props, label));
+          cells.push(h('div', props, label, cellIcon(cell.kind)));
         }
       }
     });

@@ -3221,3 +3221,48 @@ class RedesignTests(TestCase):
         # Список у <p> браузер виносить за межі абзацу, і підказка втрачає приглушений стиль
         page = Client().get('/signup').content.decode()
         self.assertIn('<div class="field-help"><ul>', page)
+
+
+class EditorPreviewScriptTests(TestCase):
+    # Превʼю живе лише в браузері: тести стежать, щоб воно не загубилося під час правок
+    def setUp(self):
+        self.script = (settings.BASE_DIR / 'static/quiz/js/editor.js').read_text(encoding='utf-8')
+        self.styles = (settings.BASE_DIR / 'static/quiz/style.css').read_text(encoding='utf-8')
+
+    def test_question_dialog_opens_preview_only_for_filled_question(self):
+        self.assertIn("if (isFilled(question)) this.openPreview(theme, question);", self.script)
+        self.assertIn("}, 'Превʼю'),", self.script)
+
+    def test_preview_looks_like_game_and_hides_answer_first(self):
+        preview = self.script.split('  openPreview(theme, question) {')[1].split('\n  }\n')[0]
+        for name in ('stage', 'question', 'question-head', 'question-body'):
+            self.assertIn(f"class: '{name}'", preview)
+        self.assertIn("{ class: 'answer', hidden: true }", preview)
+
+    def test_board_and_final_cells_show_question_content(self):
+        self.assertIn('cellBody(question, points)', self.script)
+        self.assertIn("cellBody(final, final.theme || 'Без теми')", self.script)
+        content = self.script.split('const cellContent = ')[1].split('\n};')[0]
+        for part in ("h('img'", "h('video'", 'question.text.trim()'):
+            self.assertIn(part, content)
+        for name in ('editor-cell-media', 'editor-cell-text', 'preview-dialog'):
+            self.assertIn(f'.{name}', self.styles)
+
+
+class CellKindTests(TestCase):
+    def test_players_and_host_get_question_kind_on_board(self):
+        room = game.create_room('x', [{'name': 'Р', 'themes': [{'name': 'Т', 'questions': [
+            question(100), question(200, kind='image', media='/media/a.png'),
+        ]}]}], 'ABCDEF')
+        player = game.add_player(room, 'Аня')
+        for view in (game.view_for(room, 'host'), game.view_for(room, 'player', player.id)):
+            self.assertEqual([cell['kind'] for cell in view['themes'][0]['cells']], ['text', 'image'])
+
+    def test_board_draws_icon_for_every_media_kind_for_both_roles(self):
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        icons = script.split('const CELL_ICONS = {')[1].split('\n};')[0]
+        for kind, _ in Question.KINDS:
+            if kind != Question.TEXT:
+                self.assertIn(f'  {kind}: [', icons)
+        for tag in ('button', 'div'):
+            self.assertIn(f"h('{tag}', props, label, cellIcon(cell.kind))", script)

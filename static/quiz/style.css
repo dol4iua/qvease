@@ -504,7 +504,9 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .editor-theme-tools button:disabled { opacity: .3; }
 
 .editor-cell {
-  height: 88px;
+  height: 128px;
+  padding: 8px;
+  overflow: hidden;
   background: var(--accent-soft);
   border: 1px solid transparent;
   border-radius: var(--radius);
@@ -521,6 +523,13 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .editor-cell:active { transform: scale(.98); }
 .editor-cell.is-empty { background: transparent; border: 1px dashed var(--line-strong); }
 .editor-cell.is-empty:hover { background: var(--surface); border-color: var(--muted); }
+.editor-cell-head { display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; }
+/* Заповнена комірка: бали й тип в одному рядку, решта місця — саме питання */
+.editor-cell:not(.is-empty) { justify-content: flex-start; gap: 6px; }
+.editor-cell:not(.is-empty) .editor-cell-head { flex-flow: row wrap; align-items: baseline; justify-content: center; gap: 0 8px; }
+.editor-cell:not(.is-empty) .editor-cell-points { font-size: 20px; }
+.editor-cell-media { flex: 1; min-height: 0; width: 100%; object-fit: contain; border-radius: 6px; pointer-events: none; }
+.editor-cell-text { margin: auto 0; max-width: 100%; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .editor-cell-points { font-size: 26px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .editor-cell-kind { font-size: 13px; color: var(--muted); }
 .editor-cell-gift { font-size: 12px; color: var(--highlight); }
@@ -547,7 +556,10 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 
 .question-dialog { width: min(560px, calc(100vw - 32px)); }
 .question-dialog h2 { margin: 0; overflow-wrap: anywhere; }
-.question-dialog .dialog-actions { justify-content: space-between; }
+.question-dialog .q-preview { margin-left: auto; }
+.preview-dialog { width: min(960px, calc(100vw - 32px)); padding: 0; overflow: hidden; }
+.preview-dialog .stage { height: min(540px, calc(100dvh - 160px)); }
+.preview-dialog .controls .btn { padding: 10px 14px; }
 .question-dialog textarea, .question-dialog select, .question-dialog label > input:not([type=checkbox]) { margin-top: 6px; }
 .question-meta { display: grid; grid-template-columns: 120px 1fr; gap: 12px; }
 .q-points { font-weight: 700; font-size: 18px; text-align: center; appearance: textfield; }
@@ -665,8 +677,11 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
   overflow-wrap: anywhere;
 }
 
-.cell { font-size: max(13px, var(--size)); font-variant-numeric: tabular-nums; cursor: default; transition: background .12s; }
+.cell { position: relative; font-size: max(13px, var(--size)); font-variant-numeric: tabular-nums; cursor: default; transition: background .12s; }
 .cell.is-used { color: transparent; background: var(--board-used); }
+/* Колір успадковано від комірки, тому на зіграних значок зникає разом із балами */
+.cell-kind { position: absolute; right: 6px; bottom: 6px; width: clamp(12px, calc(var(--size) * .45), 28px); aspect-ratio: 1; opacity: .8; }
+.cell-kind svg { display: block; width: 100%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .cell:disabled { cursor: default; }
 .host .cell { cursor: pointer; }
 .host .cell:hover { background: var(--board-hover); }
@@ -962,7 +977,6 @@ dialog::backdrop { background: var(--backdrop); }
 .standings span:first-child { overflow-wrap: anywhere; min-width: 0; }
 
 /* Питання-дарунок: позначка на табло ведучого й картка, поки питання дарують */
-.cell.is-gift { position: relative; }
 .cell.is-gift:not(.is-used)::after { content: '🎁'; position: absolute; top: 4px; right: 6px; font-size: 14px; }
 .gift-card { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
 .gift-title { font-size: clamp(24px, 4cqw, 40px); font-weight: 700; color: var(--highlight); }

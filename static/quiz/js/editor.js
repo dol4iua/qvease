@@ -26,10 +26,38 @@ const hasContent = (question) => question.text.trim() || question.answer.trim() 
 const isFilled = (question) => (question.kind === 'text' ? question.text.trim() : question.media);
 const kindLabel = (kind) => KINDS.find(([value]) => value === kind)[1];
 
-const mediaPreview = (url, path, alt) => {
-  if (VIDEO_FILE.test(path)) return h('video', { class: 'q-thumb', src: url, controls: true, preload: 'metadata' });
-  if (AUDIO_FILE.test(path)) return h('audio', { class: 'q-audio', src: url, controls: true, preload: 'metadata' });
-  return h('img', { class: 'q-thumb', src: url, alt });
+const mediaPreview = (url, path, alt, visualClass = 'q-thumb', audioClass = 'q-audio') => {
+  if (VIDEO_FILE.test(path)) {
+    return h('video', { class: visualClass, src: url, controls: true, playsinline: true, preload: 'metadata' });
+  }
+  if (AUDIO_FILE.test(path)) return h('audio', { class: audioClass, src: url, controls: true, preload: 'metadata' });
+  return h('img', { class: visualClass, src: url, alt });
+};
+
+// Вміст питання просто на комірці, щоб перевіряти табло, не відкриваючи кожне питання
+const cellContent = (question) => {
+  if (question.kind === 'image') {
+    return h('img', { class: 'editor-cell-media', src: question.mediaUrl, alt: '', loading: 'lazy' });
+  }
+  if (question.kind === 'video') {
+    // Без #t=0.1 Safari на iPhone лишає замість кадру порожнє місце
+    return h('video', {
+      class: 'editor-cell-media', src: `${question.mediaUrl}#t=0.1`, muted: true, playsinline: true, preload: 'metadata',
+    });
+  }
+  return h('span', { class: 'editor-cell-text' }, question.text.trim() || '♪');
+};
+
+const cellBody = (question, title) => {
+  const filled = isFilled(question);
+  return [
+    h('span', { class: 'editor-cell-head' },
+      h('span', { class: 'editor-cell-points' }, title),
+      h('span', { class: 'editor-cell-kind' }, filled ? kindLabel(question.kind) : 'порожньо'),
+      question.gift ? h('span', { class: 'editor-cell-gift' }, '🎁 дарунок') : null,
+    ),
+    filled ? cellContent(question) : null,
+  ];
 };
 
 class Editor {
@@ -252,10 +280,7 @@ class Editor {
             h('button', {
               class: `editor-cell${isFilled(final) ? '' : ' is-empty'}`,
               onClick: () => this.openQuestion(null, final),
-            },
-              h('span', { class: 'editor-cell-points' }, final.theme || 'Без теми'),
-              h('span', { class: 'editor-cell-kind' }, isFilled(final) ? kindLabel(final.kind) : 'порожньо'),
-            ),
+            }, cellBody(final, final.theme || 'Без теми')),
           )
         : h('button', {
             class: 'btn',
@@ -347,13 +372,53 @@ class Editor {
     return h('button', {
       class: `editor-cell${filled ? '' : ' is-empty'}`,
       'aria-label': `${theme.name || 'Без назви'}, ${points}: ${filled ? kindLabel(question.kind) : 'порожнє питання'}`
+        + (filled && question.text.trim() ? `, ${question.text.trim()}` : '')
         + (question.gift ? ', питання-дарунок' : ''),
       onClick: () => this.openQuestion(theme, question),
-    },
-      h('span', { class: 'editor-cell-points' }, points),
-      h('span', { class: 'editor-cell-kind' }, filled ? kindLabel(question.kind) : 'порожньо'),
-      question.gift ? h('span', { class: 'editor-cell-gift' }, '🎁 дарунок') : null,
+    }, cellBody(question, points));
+  }
+
+  // Ті самі класи, що й у грі: автор бачить питання таким, яким його побачать гравці
+  openPreview(theme, question) {
+    const { answer, answerMedia, answerMediaUrl, kind, media, mediaUrl, text } = question;
+    const themeName = theme ? theme.name : question.theme;
+    const answerEl = h('div', { class: 'answer', hidden: true },
+      answer || (answerMedia ? null : '—'),
+      answerMedia
+        ? mediaPreview(answerMediaUrl, answerMedia, 'Картинка до відповіді', 'answer-media', 'answer-audio')
+        : null,
     );
+    const toggle = h('button', {
+      class: 'btn',
+      onClick: () => {
+        answerEl.hidden = !answerEl.hidden;
+        toggle.textContent = answerEl.hidden ? 'Показати відповідь' : 'Сховати відповідь';
+        if (answerEl.hidden) answerEl.querySelector('video, audio')?.pause();
+        else answerEl.scrollIntoView({ block: 'nearest' });
+      },
+    }, 'Показати відповідь');
+    const dialog = h('dialog', { class: 'preview-dialog', 'aria-label': 'Превʼю питання', onClose: () => dialog.remove() },
+      h('div', { class: 'stage' },
+        h('div', { class: 'question' },
+          h('div', { class: 'question-head' },
+            h('span', {}, `${question.gift ? '🎁 ' : ''}${themeName || 'Без назви'}`),
+            theme ? h('span', {}, formatScore(question.points)) : null,
+          ),
+          h('div', { class: 'question-body' },
+            kind === 'audio' ? h('div', { class: 'audio-note', 'aria-hidden': 'true' }, '♪') : null,
+            kind === 'text' ? null : mediaPreview(mediaUrl, media, 'Картинка до питання', 'question-image', 'answer-audio'),
+            text ? h('div', { class: `question-text${kind === 'text' ? ' is-typed' : ''}` }, text) : null,
+            answerEl,
+          ),
+        ),
+      ),
+      h('div', { class: 'controls' },
+        toggle,
+        h('button', { class: 'btn btn-primary', onClick: () => dialog.close() }, 'Закрити'),
+      ),
+    );
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   openQuestion(theme, question) {
@@ -472,6 +537,13 @@ class Editor {
             dialog.close();
           },
         }, 'Видалити питання'),
+        h('button', {
+          class: 'btn q-preview',
+          onClick: () => {
+            error.textContent = isFilled(question) ? '' : 'Для превʼю додай текст питання або файл';
+            if (isFilled(question)) this.openPreview(theme, question);
+          },
+        }, 'Превʼю'),
         h('button', { class: 'btn btn-primary', onClick: () => dialog.close() }, 'Готово'),
       ),
     ];
