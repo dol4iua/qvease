@@ -12,6 +12,8 @@ MAX_NAME_LENGTH = 20
 MAX_SCORE = 100_000_000
 MAX_CHAT_LENGTH = 300
 CHAT_HISTORY = 200
+PLAYER_HISTORY = 1000
+MAX_SAID = 10  # скільки повідомлень гравця памʼятати як одну відповідь
 MIN_SPEED = 1
 MAX_SPEED = 100
 DEFAULT_SPEED = 20  # символів за секунду
@@ -54,6 +56,9 @@ class Player:
     connections: int = 0
     # Зареєстрований гравець повертається в кімнату зі своїм рахунком навіть з іншого пристрою
     user_id: int | None = None
+    # Відповіді й зміни балів для ведучого. Питання записане місцем на табло, а не текстом: стан кімнати
+    # зберігається після кожної дії й не має розростатися
+    history: list = field(default_factory=list)
     # Останні заміри пінгу в секундах. Живуть лише в памʼяті: після перезапуску пінг вимірюється заново
     latency_samples: list = field(default_factory=list)
     # Заміри годинника браузера: [пінг, різниця з годинником сервера]
@@ -68,6 +73,8 @@ class Current:
     buzzer: str | None = None
     locked_out: list = field(default_factory=list)
     last: dict | None = None
+    # Що написав у чат гравець, який зараз відповідає
+    said: list = field(default_factory=list)
     # Скільки вже показано: символів для тексту, секунд для відео. Поки йде показ, running_since — час старту
     shown: float = 0
     running_since: float | None = None
@@ -391,6 +398,7 @@ def _reopen(room, now):
     """Кнопка знову відкрита для інших. Пауза ведучого лишається, поки він сам її не зніме."""
     cur = room.current
     cur.buzzer = None
+    cur.said = []
     cur.phase = 'open'
     cur.timer_since = None
     cur.timer_left = room.answer_seconds
@@ -405,6 +413,45 @@ def _add_history(room, player, delta, text, now):
     })
     room.next_chat_id += 1
     del room.chat[:-CHAT_HISTORY]
+
+
+def _remember(room, player, result, now, delta=0, **details):
+    player.history.append({'result': result, 'delta': delta, 'score': player.score, 'time': now, **details})
+    del player.history[:-PLAYER_HISTORY]
+
+
+def _remember_answer(room, player, result, now, delta=0):
+    cur = room.current
+    _remember(room, player, result, now, delta, place=[room.round_index, cur.t, cur.q], said=list(cur.said),
+              gift=bool(cur.gift_to))
+
+
+def _remember_unjudged(room, now):
+    """Гравець відповідав, але ведучий закрив питання без оцінки."""
+    cur = room.current
+    if cur and cur.phase == 'buzzed':
+        _remember_answer(room, find_player(room, cur.buzzer), 'pass', now)
+
+
+def player_history(room, player_id):
+    """Усі відповіді гравця разом із питаннями, від найновішої. Лише для ведучого: тут є правильні відповіді."""
+    entries = []
+    for entry in reversed(find_player(room, player_id).history):
+        entry = dict(entry)
+        place = entry.pop('place', None)
+        question = None
+        if place:
+            round_ = room.rounds[place[0]]
+            theme = round_['themes'][place[1]]
+            question = theme['questions'][place[2]]
+            entry.update(round=round_['name'], theme=theme['name'])
+        elif entry['result'].startswith('final'):
+            question = room.final_question
+            entry['theme'] = question['theme']
+        if question:
+            entry.update(kind=question['kind'], text=question['text'], answer=question['answer'])
+        entries.append(entry)
+    return entries
 
 
 def _add_buzz_log(room, presses, now):
@@ -550,7 +597,12 @@ def add_chat(room, name, role, raw_text, player_id=None):
     text = str(raw_text or '').strip()[:MAX_CHAT_LENGTH]
     if not text:
         raise GameError('Порожнє повідомлення')
-    is_answer = bool(player_id and room.current and room.current.buzzer == player_id)
+    cur = room.current
+    is_answer = bool(player_id and cur and cur.buzzer == player_id)
+    # Отримувач дарунка відповідає й без натискання кнопки
+    if is_answer or (player_id and cur and cur.gift_to == player_id and cur.phase == 'open' and not cur.waiting):
+        cur.said.append(text)
+        del cur.said[:-MAX_SAID]
     room.chat.append({'id': room.next_chat_id, 'name': name, 'role': role, 'text': text, 'isAnswer': is_answer})
     room.next_chat_id += 1
     del room.chat[:-CHAT_HISTORY]
@@ -709,6 +761,8 @@ def _final_judge(room, correct, now):
     player.score += delta
     final.results[player_id] = correct
     _add_history(room, player, delta, FINAL_HISTORY_NOTE, now)
+    said = final.answers.get(player_id)
+    _remember(room, player, 'finalCorrect' if correct else 'finalWrong', now, delta, said=[said] if said else [])
     _final_check(room, now)
 
 
@@ -857,6 +911,7 @@ def host_action(room, action, now=None):
         cur.last = {'name': player.name, 'delta': delta}
         theme = current_round(room)['themes'][cur.t]['name']
         _add_history(room, player, delta, f'{theme}, {points}' + (', дарунок' if cur.gift_to else ''), now)
+        _remember_answer(room, player, kind, now, delta)
         if kind == 'correct':
             room.last_correct = player.id
         if kind == 'correct' or cur.gift_to:
@@ -871,10 +926,12 @@ def host_action(room, action, now=None):
             _reopen(room, now)
     elif kind == 'pass':
         _require_phase(room, 'buzzed')
+        _remember_unjudged(room, now)
         _reopen(room, now)
     elif kind == 'reveal':
         if not room.current:
             raise GameError('Немає відкритого питання', 409)
+        _remember_unjudged(room, now)
         _show_everything(room, now)
         room.current.buzzer = None
         room.current.phase = 'revealed'
@@ -914,6 +971,7 @@ def host_action(room, action, now=None):
     elif kind == 'resetPoints':
         room.multiplier = 1
     elif kind == 'close':
+        _remember_unjudged(room, now)
         room.current = None
     elif kind == 'setSpeed':
         speed = _clean_speed(action.get('speed'))
@@ -935,9 +993,11 @@ def host_action(room, action, now=None):
         if type(score) is not int or abs(score) > MAX_SCORE:
             raise GameError('Бали мають бути цілим числом')
         player = find_player(room, action.get('playerId'))
-        if score != player.score:
-            _add_history(room, player, score - player.score, 'зміна ведучим', now)
+        delta = score - player.score
         player.score = score
+        if delta:
+            _add_history(room, player, delta, 'зміна ведучим', now)
+            _remember(room, player, 'manual', now, delta)
     elif kind == 'kick':
         player = find_player(room, action.get('playerId'))
         room.players.remove(player)
@@ -961,6 +1021,7 @@ def host_action(room, action, now=None):
         if room.final:
             _final_drop(room, player.id, now)
     elif kind == 'finish':
+        _remember_unjudged(room, now)
         room.current = None
         room.finished = True
     elif kind == 'resume':

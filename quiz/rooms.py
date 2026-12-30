@@ -269,6 +269,11 @@ def host_action(code, action):
         _commit(entry)
 
 
+def player_history(code, player_id):
+    with _changed:
+        return game.player_history(_load(code).room, player_id)
+
+
 def resolve_stream(code, token, as_host):
     """Перевіряє доступ ще до відкриття потоку, щоб браузер отримав справжній код помилки."""
     with _changed:

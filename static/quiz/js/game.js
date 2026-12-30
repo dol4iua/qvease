@@ -8,6 +8,8 @@ const PLAYING_KINDS = ['video', 'audio'];
 const HIDE_CODE_KEY = 'hideRoomCode';
 const VOLUME_KEY = 'mediaVolume';
 const MUTED_KEY = 'mediaMuted';
+const SOUNDS_OFF_KEY = 'gameSoundsOff';
+const CHIME_VOLUME = 0.05;
 const HIDDEN_CODE = '••••••';
 
 const formatMultiplier = (value) => String(value).replace('.', ',');
@@ -45,6 +47,12 @@ const cellIcon = (kind) => {
   return el;
 };
 
+const HISTORY_RESULTS = {
+  correct: 'Правильно', wrong: 'Неправильно', pass: 'Без оцінки',
+  manual: 'Бали змінив ведучий', finalCorrect: 'Правильно', finalWrong: 'Неправильно',
+};
+const KIND_NAMES = { image: 'Питання з картинкою', video: 'Відеопитання', audio: 'Музичне питання', text: '' };
+
 const mediaWord = (kind) => (kind === 'audio' ? 'музику' : 'відео');
 
 // На iPhone гучність міняють лише кнопки телефона, тож повзунок там нічого не робив би
@@ -64,6 +72,7 @@ class Game {
     this.code = code;
     // Вибір запамʼятовується в браузері, щоб код не зʼявився на стрімі після оновлення сторінки
     this.codeHidden = storageGet(HIDE_CODE_KEY) === '1';
+    this.soundsOff = storageGet(SOUNDS_OFF_KEY) === '1';
     this.role = role;
     this.token = token;
     this.state = null;
@@ -207,21 +216,32 @@ class Game {
   playBuzzSound() {
     const phase = this.state.current?.phase ?? null;
     if (phase === 'buzzed' && this.prevPhase !== 'buzzed') {
-      try {
-        this.audio ??= new AudioContext();
-        const osc = this.audio.createOscillator();
-        const gain = this.audio.createGain();
-        osc.frequency.value = 660;
-        gain.gain.value = 0.15;
-        osc.connect(gain).connect(this.audio.destination);
-        osc.start();
-        osc.stop(this.audio.currentTime + 0.18);
-      } catch {
-        // Звук необовʼязковий.
-      }
+      this.chime();
       if (this.state.current.buzzer === this.state.me) this.chatInput.focus();
     }
     this.prevPhase = phase;
+  }
+
+  // Дві тихі низькі ноти, що плавно зʼявляються й згасають: різкий початок і кінець чутно як неприємне клацання
+  chime() {
+    if (this.soundsOff) return;
+    try {
+      this.audio ??= new AudioContext();
+      [392, 523].forEach((frequency, index) => {
+        const start = this.audio.currentTime + index * 0.12;
+        const osc = this.audio.createOscillator();
+        const gain = this.audio.createGain();
+        osc.frequency.value = frequency;
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(CHIME_VOLUME, start + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.4);
+        osc.connect(gain).connect(this.audio.destination);
+        osc.start(start);
+        osc.stop(start + 0.42);
+      });
+    } catch {
+      // Звук необовʼязковий.
+    }
   }
 
   async send(action) {
@@ -405,6 +425,23 @@ class Game {
     this.updateTimerEl();
   }
 
+  // Лише сигнал гри. Гучність музики й відео налаштовується окремо, під питанням
+  renderSoundToggle() {
+    const label = this.soundsOff ? 'Увімкнути сигнал гри' : 'Вимкнути сигнал гри';
+    return h('button', {
+      class: 'btn btn-small btn-ghost sound-toggle',
+      'aria-label': label,
+      title: label,
+      onClick: () => {
+        this.soundsOff = !this.soundsOff;
+        storageSet(SOUNDS_OFF_KEY, this.soundsOff ? '1' : '0');
+        this.chime();
+        this.topbarMount.replaceChildren(this.renderTopbar());
+        this.topbarMount.querySelector('.sound-toggle').focus();
+      },
+    }, this.soundsOff ? '🔕' : '🔔');
+  }
+
   renderTopbar() {
     const s = this.state;
     const round = s.rounds[s.roundIndex];
@@ -422,6 +459,7 @@ class Game {
         },
       }, this.codeHidden ? 'Показати' : 'Приховати'),
       h('div', { class: 'muted' }, `${s.players.length}/${s.maxPlayers}`),
+      this.renderSoundToggle(),
       s.multiplier !== 1 && s.role !== 'host'
         ? h('div', { class: 'points-badge', title: 'Ведучий змінив бали питань' }, `Бали ×${formatMultiplier(s.multiplier)}`)
         : null,
@@ -1154,7 +1192,7 @@ class Game {
       if (s.role !== 'host') return h('div', { class: classes.join(' ') }, content);
       return h('button', {
         class: classes.join(' '),
-        title: 'Змінити бали',
+        title: 'Бали й історія відповідей',
         onClick: () => this.playerDialog(player),
       }, content);
     }));
@@ -1265,7 +1303,41 @@ class Game {
     input.select();
   }
 
+  renderHistoryEntry(entry) {
+    const isQuestion = entry.kind !== undefined;
+    const place = [entry.round, entry.result.startsWith('final') ? 'Супер гра' : null, entry.theme,
+      entry.gift ? 'дарунок' : null].filter(Boolean).join(' · ');
+    return h('li', { class: entry.delta < 0 ? 'is-minus' : entry.delta > 0 ? 'is-plus' : '' },
+      h('div', { class: 'player-history-head' },
+        h('span', {}, HISTORY_RESULTS[entry.result]),
+        h('strong', {}, entry.delta ? formatDelta(entry.delta) : '0'),
+      ),
+      isQuestion ? h('div', { class: 'player-history-question' }, entry.text || KIND_NAMES[entry.kind]) : null,
+      isQuestion
+        ? h('div', {}, h('span', { class: 'muted' }, 'Відповідь гравця: '),
+            entry.said.length ? entry.said.join(' / ') : h('span', { class: 'muted' }, 'голосом або без відповіді'))
+        : null,
+      isQuestion ? h('div', {}, h('span', { class: 'muted' }, 'Правильна: '), entry.answer || '—') : null,
+      h('div', { class: 'player-history-note' }, [
+        new Date(entry.time * 1000).toLocaleTimeString('uk-UA'), place, `рахунок ${formatScore(entry.score)}`,
+      ].filter(Boolean).join(' · ')),
+    );
+  }
+
+  async loadHistory(player, mount) {
+    try {
+      const { history } = await api(`/api/rooms/${this.code}/players/${player.id}/history`);
+      mount.replaceChildren(history.length
+        ? h('ul', { class: 'player-history', tabindex: 0, 'aria-label': 'Історія відповідей' },
+            history.map((entry) => this.renderHistoryEntry(entry)))
+        : h('p', { class: 'muted' }, 'Ще немає відповідей і змін балів.'));
+    } catch (err) {
+      mount.replaceChildren(h('p', { class: 'error', role: 'alert' }, err.message));
+    }
+  }
+
   playerDialog(player) {
+    const history = h('div', {}, h('p', { class: 'muted' }, 'Завантаження…'));
     const input = h('input', { type: 'number', step: 1, value: player.score, required: true });
     const dialog = this.openDialog(
       h('form', {
@@ -1290,8 +1362,12 @@ class Game {
         }, 'Прибрати з гри'),
         h('button', { class: 'btn', type: 'button', onClick: () => dialog.close() }, 'Скасувати'),
         h('button', { class: 'btn btn-primary', type: 'submit' }, 'Зберегти'),
-      )),
+      ),
+      h('h3', {}, 'Історія'),
+      history),
     );
+    dialog.classList.add('player-dialog');
+    this.loadHistory(player, history);
     input.select();
   }
 }

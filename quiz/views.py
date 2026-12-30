@@ -535,6 +535,13 @@ def events(request, code):
 
 
 @json_errors
+def player_history(request, code, player_id):
+    if not rooms.is_host(code, request.user):
+        raise GameError('Немає доступу', 403)
+    return JsonResponse({'history': rooms.player_history(code, player_id)})
+
+
+@json_errors
 def info(request, code):
     if not rooms.is_host(code, request.user):
         raise GameError('Немає доступу', 403)

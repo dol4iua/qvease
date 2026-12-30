@@ -632,6 +632,7 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .topbar-title { flex: 1 1 140px; font-weight: 600; font-size: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar-code { font-family: var(--mono); font-weight: 700; letter-spacing: .12em; color: var(--accent-text); font-size: 18px; }
 .topbar .link-button { margin-left: -12px; }
+.sound-toggle { min-width: var(--tap); margin: 0 -8px; padding: 0; }
 .points-badge { font-weight: 700; color: var(--highlight); white-space: nowrap; }
 .topbar-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
@@ -952,6 +953,15 @@ dialog::backdrop { background: var(--backdrop); }
 .dialog-body h2 { font-size: 20px; font-weight: 600; }
 .dialog-body label input { margin-top: 6px; }
 .dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.player-dialog { width: min(560px, calc(100vw - 32px)); }
+.player-dialog h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.player-history { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; max-height: 45dvh; overflow-y: auto; }
+.player-history li { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-size: 14px; overflow-wrap: anywhere; }
+.player-history-head { display: flex; justify-content: space-between; gap: 12px; }
+.player-history .is-plus .player-history-head { color: var(--good-text); }
+.player-history .is-minus .player-history-head { color: var(--bad-text); }
+.player-history-question { font-weight: 600; }
+.player-history-note { color: var(--muted); font-size: 13px; }
 .invite-link { background: var(--bg); border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; user-select: all; font-family: var(--mono); font-size: 14px; }
 
 /* Фінал */

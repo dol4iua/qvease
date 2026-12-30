@@ -772,6 +772,81 @@ class ScoreHistoryTests(TestCase):
         self.assertEqual(self.history(restored)[0]['delta'], 5)
 
 
+class PlayerHistoryTests(TestCase):
+    """Ведучий відкриває картку гравця й бачить усі його відповіді та зміни балів."""
+
+    def answer(self, room, player, q, action, said=None, now=100):
+        game.host_action(room, {'type': 'open', 't': 0, 'q': q}, now=now)
+        press(room, player, now=now + 1)
+        if said:
+            game.add_chat(room, player.name, 'player', said, player_id=player.id)
+        game.host_action(room, {'type': action}, now=now + 2)
+
+    def test_history_has_question_said_answer_and_points(self):
+        room, a, b = make_game()
+        self.answer(room, a, 1, 'wrong', said='не те')
+        press(room, b, now=103)
+        game.add_chat(room, b.name, 'player', 'те', player_id=b.id)
+        game.host_action(room, {'type': 'correct'}, now=104)
+        question = room.rounds[0]['themes'][0]['questions'][1]
+        entry, = game.player_history(room, a.id)
+        self.assertEqual((entry['result'], entry['delta'], entry['score'], entry['time']), ('wrong', -250, -250, 102))
+        self.assertEqual((entry['round'], entry['theme'], entry['text'], entry['answer'], entry['said']),
+                         ('Перший', 'Тема', question['text'], question['answer'], ['не те']))
+        # Чужа відповідь на те саме питання не потрапляє до іншого гравця
+        entry, = game.player_history(room, b.id)
+        self.assertEqual((entry['delta'], entry['said']), (250, ['те']))
+
+    def test_newest_first_with_unjudged_and_manual_changes(self):
+        room, a, _ = make_game()
+        self.answer(room, a, 1, 'pass')
+        game.host_action(room, {'type': 'close'}, now=105)
+        self.answer(room, a, 3, 'reveal', now=110)
+        game.host_action(room, {'type': 'close'}, now=115)
+        game.host_action(room, {'type': 'setScore', 'playerId': a.id, 'score': 70}, now=120)
+        game.host_action(room, {'type': 'setScore', 'playerId': a.id, 'score': 70}, now=121)
+        history = game.player_history(room, a.id)
+        self.assertEqual([(e['result'], e['delta']) for e in history], [('manual', 70), ('pass', 0), ('pass', 0)])
+        self.assertNotIn('text', history[0])
+
+    def test_gift_answer_written_without_button_is_kept(self):
+        room, a, _ = make_game()
+        game.host_action(room, {'type': 'open', 't': 0, 'q': 1}, now=100)
+        room.current.gift_to, room.current.gift_stake = a.id, 500
+        game.add_chat(room, a.name, 'player', 'моя відповідь', player_id=a.id)
+        game.host_action(room, {'type': 'correct'}, now=102)
+        entry, = game.player_history(room, a.id)
+        self.assertEqual((entry['gift'], entry['delta'], entry['said']), (True, 500, ['моя відповідь']))
+
+    def test_final_answer_is_in_history(self):
+        room, a, _ = make_game()
+        room.final_question = FINAL
+        a.score = 100
+        game.host_action(room, {'type': 'finalStart'}, now=100)
+        game.final_bet(room, a, 40, now=101)
+        game.final_answer(room, a, 'Марс', now=102)
+        game.host_action(room, {'type': 'finalJudge', 'correct': False}, now=103)
+        entry, = game.player_history(room, a.id)
+        self.assertEqual((entry['result'], entry['delta'], entry['score'], entry['said'], entry['answer']),
+                         ('finalWrong', -40, 60, ['Марс'], 'Юпітер'))
+
+    def test_history_survives_restart_and_old_rooms_open(self):
+        room, a, _ = make_game()
+        self.answer(room, a, 1, 'correct')
+        state = json.loads(json.dumps(game.to_state(room)))
+        self.assertEqual(game.player_history(game.from_state(state, now=200), a.id), game.player_history(room, a.id))
+        for player in state['players']:
+            del player['history']
+        del state['current']['said']
+        self.assertEqual(game.player_history(game.from_state(state, now=200), a.id), [])
+
+    def test_players_do_not_receive_history(self):
+        room, a, b = make_game()
+        self.answer(room, a, 1, 'wrong', said='секрет')
+        self.assertNotIn('history', json.dumps(game.view_for(room, 'player', b.id, now=103)))
+        self.assertNotIn('said', json.dumps(game.view_for(room, 'player', b.id, now=103)))
+
+
 class ChatTests(TestCase):
     def test_message_from_answering_player_is_marked(self):
         room, a, b = make_game()
@@ -1465,6 +1540,16 @@ class FinalApiTests(TestCase):
         self.assertEqual(self.state(bohdan)['current']['text'], 'Дарунок')
         self.assertEqual(self.act({'type': 'correct'}).status_code, 200)
         self.assertEqual({p['id']: p['score'] for p in self.state(anya)['players']}, {anya_id: 0, bohdan_id: 400})
+
+    def test_player_history_is_only_for_host(self):
+        token = self.token('Аня')
+        path = f"{self.base}/players/{self.state(token)['me']}/history"
+        self.assertEqual(self.host.get(path).json(), {'history': []})
+        self.assertEqual(Client().get(f'{path}?token={token}').status_code, 403)
+        stranger = Client()
+        stranger.force_login(User.objects.create_user('stranger', password='x'))
+        self.assertEqual(stranger.get(path).status_code, 403)
+        self.assertEqual(self.host.get(f'{self.base}/players/nobody/history').status_code, 404)
 
     def test_full_final_through_api(self):
         token = self.token('Аня')
@@ -3425,6 +3510,21 @@ class HostMediaControlTests(TestCase):
             del state['current'][name]
         restored = game.from_state(state, now=9000)
         self.assertTrue(game.view_for(restored, 'host', now=9001)['current']['playing'])
+
+    def test_game_signal_is_quiet_and_can_be_turned_off(self):
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        self.assertLessEqual(float(re.search(r'const CHIME_VOLUME = ([\d.]+);', script).group(1)), 0.05)
+        chime = script.split('  chime() {')[1].split('\n  }')[0]
+        self.assertIn('if (this.soundsOff) return;', chime)
+        # Інших системних звуків повз вимикач немає
+        self.assertEqual(script.count('createOscillator'), chime.count('createOscillator'))
+        self.assertIn('storageSet(SOUNDS_OFF_KEY', script)
+        self.assertIn('this.renderSoundToggle(),', script)
+
+    def test_player_card_loads_history(self):
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        self.assertIn('/players/${player.id}/history', script)
+        self.assertIn('this.loadHistory(player, history);', script)
 
     def test_browser_has_host_controls_and_own_volume(self):
         script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
