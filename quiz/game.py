@@ -31,6 +31,7 @@ PLAYING_KINDS = ('video', 'audio')
 # Скільки найдовше чекати, поки всі гравці завантажать картинку, відео чи звук питання.
 # Далі питання відкривається для всіх, щоб один повільний інтернет не зупиняв гру
 LOAD_WAIT_SECONDS = 5
+MAX_MEDIA_SECONDS = 24 * 60 * 60
 FINAL_KEY = 'final'
 FINAL_HISTORY_NOTE = 'супер гра'
 MAX_MULTIPLIER = 1000
@@ -86,6 +87,12 @@ class Current:
     gift_from: str | None = None
     gift_to: str | None = None
     gift_stake: int | None = None
+    # Відео чи звук: питання відкрито, але гравці бачать заставку, поки ведучий не запустить файл
+    waiting: bool = False
+    # Ведучий зупинив саме відео чи звук. Гра йде, і кнопка в гравців відкрита
+    media_paused: bool = False
+    # Скільки разів ведучий перемотував: за зміною числа браузери знають, що треба стрибнути навіть на секунду
+    seeks: int = 0
 
 
 @dataclass
@@ -100,7 +107,12 @@ class Final:
     deadline: float | None = None
     loading: list = field(default_factory=list)
     loading_until: float | None = None
-    started_at: float | None = None  # коли гравці побачили питання: від цього грає відео чи звук
+    started_at: float | None = None  # коли гравці побачили питання
+    # Відео чи звук, як у Current: заставка до запуску, скільки вже зіграно й коли запущено
+    waiting: bool = False
+    shown: float = 0
+    running_since: float | None = None
+    seeks: int = 0
 
 
 @dataclass
@@ -299,8 +311,9 @@ def _pause(room, now):
 
 def _resume(room, now):
     # Поки файл питання завантажується чи дарунок ще не віддано, показ не починається навіть після паузи
-    if not room.current.loading and room.current.phase != 'gift':
-        room.current.running_since = now
+    cur = room.current
+    if not cur.loading and cur.phase != 'gift' and not cur.waiting and not cur.media_paused:
+        cur.running_since = now
 
 
 def _waiting_for_media(room, question, ids):
@@ -315,9 +328,10 @@ def _finish_loading(room, target, now):
     target.loading = []
     target.loading_until = None
     if target is room.final:
-        _start_final_question(room, now)
+        if not target.waiting:
+            _start_final_question(room, now)
     elif not target.paused:
-        target.running_since = now
+        _resume(room, now)
 
 
 def mark_loaded(room, player, key, now=None):
@@ -405,8 +419,10 @@ def _add_buzz_log(room, presses, now):
 def _show_everything(room, now):
     room.current.loading = []
     room.current.loading_until = None
+    room.current.waiting = False
     _pause(room, now)
     room.current.paused = False
+    room.current.media_paused = True
     question = current_question(room)
     if question['kind'] == 'text':
         room.current.shown = len(question['text'])
@@ -477,6 +493,8 @@ def buzz(room, player, now=None, client_time=None, reaction_ms=None):
         raise GameError('Твоя спроба на це питання вже використана', 409)
     if cur.paused:
         raise GameError('Ведучий поставив гру на паузу', 409)
+    if cur.waiting:
+        raise GameError('Ведучий ще не запустив питання', 409)
     if cur.loading:
         raise GameError('Питання ще завантажується', 409)
     if cur.window_ends is not None:
@@ -544,6 +562,7 @@ def _final_deadline(room, now):
 
 def _start_final_question(room, now):
     room.final.started_at = now
+    room.final.running_since = now
     _final_deadline(room, now)
 
 
@@ -568,22 +587,79 @@ def _final_next(room, now):
         final.phase = 'question'
         final.deadline = None
         final.loading = _waiting_for_media(room, room.final_question, final.players)
+        # Без гравців запускати питання немає для кого
+        final.waiting = room.final_question['kind'] in PLAYING_KINDS and bool(final.players)
         if final.loading:
             final.loading_until = now + LOAD_WAIT_SECONDS
-        else:
+        elif not final.waiting:
             _start_final_question(room, now)
     elif final.phase == 'question':
+        if final.waiting:
+            raise GameError('Спочатку запусти питання', 409)
         if final.loading:
             _finish_loading(room, final, now)
             return
         final.phase = 'judging'
         final.deadline = None
+        _set_media_playing(final, False, now)
         # Як у телегрі: першими оцінюються ті, у кого менше балів, найцікавіше лишається наприкінці
         scores = {player.id: player.score for player in room.players}
         final.order = sorted(final.players, key=lambda player_id: scores.get(player_id, 0))
     else:
         raise GameError('Зараз цю дію виконати не можна', 409)
     _final_check(room, now)
+
+
+def _media_target(room):
+    """Поточне питання чи супер гра, якщо в них відео або звук, яким зараз може керувати ведучий."""
+    if room.current and room.current.phase != 'gift' and current_question(room)['kind'] in PLAYING_KINDS:
+        return room.current
+    if room.final and room.final.phase != 'bets' and room.final_question['kind'] in PLAYING_KINDS:
+        return room.final
+    raise GameError('Зараз немає відео чи звуку, яким можна керувати', 409)
+
+
+def _set_media_playing(target, playing, now):
+    if target.running_since is not None:
+        target.shown += now - target.running_since
+    target.running_since = now if playing else None
+
+
+def _media_start(room, now):
+    """Ведучий запускає відео чи звук. Хто ще вантажить файл, того чекають не довше за звичайний строк."""
+    target = _media_target(room)
+    if not target.waiting:
+        raise GameError('Питання вже запущено', 409)
+    target.waiting = False
+    if target is room.current:
+        target.paused = False
+    if not target.loading:
+        _finish_loading(room, target, now)
+        if target is room.final:
+            _final_check(room, now)
+
+
+def _media_play(room, playing, now):
+    target = _media_target(room)
+    if type(playing) is not bool:
+        raise GameError('Некоректна дія')
+    if target.waiting or target.loading:
+        raise GameError('Спочатку запусти питання', 409)
+    if target is room.current:
+        if playing and (target.paused or target.phase == 'buzzed'):
+            raise GameError('Поки гравець відповідає або гра на паузі, файл стоїть', 409)
+        target.media_paused = not playing
+    _set_media_playing(target, playing, now)
+
+
+def _media_seek(room, seconds, now):
+    target = _media_target(room)
+    if not _is_number(seconds) or not 0 <= seconds <= MAX_MEDIA_SECONDS:
+        raise GameError('Некоректний час')
+    target.shown = seconds
+    if target.running_since is not None:
+        target.running_since = now
+    target.seeks += 1
 
 
 def _require_final(room, *phases):
@@ -655,11 +731,12 @@ def _start_question(room, now):
     cur = room.current
     cur.phase = 'open'
     cur.timer_left = room.answer_seconds
-    cur.running_since = None if cur.paused else now
+    cur.waiting = current_question(room)['kind'] in PLAYING_KINDS
     cur.loading = _waiting_for_media(room, current_question(room), [player.id for player in room.players])
     if cur.loading:
         cur.loading_until = now + LOAD_WAIT_SECONDS
-        cur.running_since = None
+    elif not cur.paused:
+        _resume(room, now)
 
 
 def _require_gift(room, *, chosen):
@@ -742,6 +819,12 @@ def host_action(room, action, now=None):
         if not targets:
             raise GameError('Ніхто не чекає завантаження', 409)
         _finish_loading(room, targets[0], now)
+    elif kind == 'mediaStart':
+        _media_start(room, now)
+    elif kind == 'mediaPlay':
+        _media_play(room, action.get('playing'), now)
+    elif kind == 'mediaSeek':
+        _media_seek(room, action.get('time'), now)
     elif kind == 'finalStart':
         if not room.final_question:
             raise GameError('У цьому квізі немає супер гри', 409)
@@ -761,7 +844,7 @@ def host_action(room, action, now=None):
         room.final = None
     elif kind in ('correct', 'wrong'):
         cur = room.current
-        if cur and cur.gift_to and cur.phase == 'open' and any(p.id == cur.gift_to for p in room.players):
+        if cur and cur.gift_to and cur.phase == 'open' and not cur.waiting and any(p.id == cur.gift_to for p in room.players):
             # Відповідь на дарунок ведучий оцінює й без натискання кнопки: відповідати однаково лише одному
             _pause(room, now)
             cur.buzzer = cur.gift_to
@@ -906,7 +989,7 @@ def _current_view(room, role, player_id, now):
     # Ще не показаний текст не надсилається взагалі, інакше його видно в інструментах браузера
     visible_text = question['text'][:int(shown)] if kind == 'text' else question['text']
     # Підпис до картинки чи відео гравці побачать разом із файлом, коли його завантажать усі
-    if cur.loading and not is_host:
+    if (cur.loading or cur.waiting) and not is_host:
         visible_text = ''
     hidden_text = question['text'][int(shown):] if kind == 'text' else ''
     # Дарунок ще не віддано: гравці не бачать ні тексту, ні файлу питання
@@ -930,6 +1013,8 @@ def _current_view(room, role, player_id, now):
         'textLength': 0 if secret else len(question['text']),
         'media': '' if secret else question['media'],
         'mediaTime': shown if kind in PLAYING_KINDS else 0,
+        'mediaSeeks': cur.seeks,
+        'waiting': cur.waiting,
         'playing': cur.running_since is not None,
         'paused': cur.paused,
         # Чи вже натиснув цей гравець, поки сервер чекає на інших
@@ -998,6 +1083,7 @@ def _final_view(room, role, player_id, now):
         'myBet': final.bets.get(player_id),
         'myAnswer': final.answers.get(player_id),
         'loading': bool(final.loading),
+        'waiting': final.waiting,
         'mustLoad': player_id in final.loading,
         'loadingNames': _names(room, final.loading) if is_host else [],
         'loadKey': FINAL_KEY,
@@ -1022,8 +1108,10 @@ def _final_view(room, role, player_id, now):
         view['media'] = question['media']
     if is_host or shown:
         view['text'] = question['text']
-    view['mediaTime'] = now - final.started_at if final.started_at is not None else 0
-    view['playing'] = final.phase == 'question' and final.started_at is not None
+    running = final.running_since is not None
+    view['mediaTime'] = final.shown + (now - final.running_since if running else 0)
+    view['mediaSeeks'] = final.seeks
+    view['playing'] = running
     if is_host or final.phase == 'done':
         view['answer'] = question['answer']
         view['answerMedia'] = question['answer_media']
@@ -1103,6 +1191,8 @@ def from_state(state, now=None):
         room.current.running_since = now
     if room.current and room.current.timer_since is not None:
         room.current.timer_since = now
+    if room.final and room.final.running_since is not None:
+        room.final.running_since = now
     # Строки починаються заново: гравці могли не встигнути через перезапуск
     for target in (room.current, room.final):
         if target and target.loading:

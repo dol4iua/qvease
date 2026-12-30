@@ -227,6 +227,7 @@ class TextRevealTests(TestCase):
     def test_mask_is_empty_for_media_questions(self):
         room, a, _ = make_game()
         game.host_action(room, {'type': 'open', 't': 0, 'q': 2}, now=100)
+        game.host_action(room, {'type': 'mediaStart'}, now=100)
         current = game.view_for(room, 'player', a.id, now=100)['current']
         self.assertEqual(current['text'], 'Що за фільм?')
         self.assertEqual(current['textMask'], '')
@@ -271,6 +272,7 @@ class TextRevealTests(TestCase):
     def test_video_clock_runs_in_seconds_and_pauses_on_buzz(self):
         room, a, _ = make_game(speed=50)
         game.host_action(room, {'type': 'open', 't': 0, 'q': 2}, now=100)
+        game.host_action(room, {'type': 'mediaStart'}, now=100)
         current = game.view_for(room, 'player', a.id, now=103)['current']
         self.assertEqual(current['mediaTime'], 3)
         self.assertEqual(current['text'], 'Що за фільм?')
@@ -286,6 +288,7 @@ class TextRevealTests(TestCase):
         room = game.create_room('Тест', rounds, 'ABCDEF')
         a = game.add_player(room, 'Аня')
         game.host_action(room, {'type': 'open', 't': 0, 'q': 0}, now=100)
+        game.host_action(room, {'type': 'mediaStart'}, now=100)
         current = game.view_for(room, 'player', a.id, now=103)['current']
         self.assertEqual(current['kind'], 'audio')
         self.assertEqual(current['media'], '/media/questions/a.mp3')
@@ -454,6 +457,7 @@ class TimerAndPauseTests(TestCase):
     def test_video_has_timer_only_after_buzz(self):
         room, a, _ = make_game()
         game.host_action(room, {'type': 'open', 't': 0, 'q': 2}, now=100)
+        game.host_action(room, {'type': 'mediaStart'}, now=100)
         self.assertIsNone(self.left(room, 500))
         press(room, a, now=500)
         self.assertEqual(self.left(room, 505), game.DEFAULT_ANSWER_SECONDS - 5)
@@ -942,6 +946,8 @@ class MediaLoadingTests(TestCase):
         game.host_action(room, {'type': 'open', 't': 0, 'q': 2}, now=100)
         self.assertEqual(game.view_for(room, 'player', a.id, now=102)['current']['mediaTime'], 0)
         self.assertFalse(game.view_for(room, 'player', a.id, now=102)['current']['playing'])
+        game.host_action(room, {'type': 'mediaStart'}, now=102)
+        self.assertFalse(game.view_for(room, 'player', a.id, now=103)['current']['playing'])
         game.host_action(room, {'type': 'startNow'}, now=103)
         self.assertEqual(game.view_for(room, 'player', a.id, now=105)['current']['mediaTime'], 2)
 
@@ -3266,3 +3272,145 @@ class CellKindTests(TestCase):
                 self.assertIn(f'  {kind}: [', icons)
         for tag in ('button', 'div'):
             self.assertIn(f"h('{tag}', props, label, cellIcon(cell.kind))", script)
+
+
+class HostMediaControlTests(TestCase):
+    """Відео й музику запускає, зупиняє й перемотує ведучий, і в усіх гравців вони йдуть однаково."""
+    VIDEO = {**FINAL, 'kind': 'video', 'media': '/media/questions/f.mp4'}
+
+    def open_video(self, start=True):
+        room, a, b = make_game()
+        game.host_action(room, {'type': 'open', 't': 0, 'q': 2}, now=100)
+        if start:
+            game.host_action(room, {'type': 'mediaStart'}, now=110)
+        return room, a, b
+
+    def view(self, room, player, now):
+        return game.view_for(room, 'player', player.id, now=now)['current']
+
+    def test_players_see_nothing_until_host_starts(self):
+        room, a, _ = self.open_video(start=False)
+        view = self.view(room, a, 109)
+        self.assertEqual((view['waiting'], view['text'], view['playing'], view['mediaTime']), (True, '', False, 0))
+        self.assertEqual(game.view_for(room, 'host', now=109)['current']['text'], 'Що за фільм?')
+        with self.assertRaisesMessage(GameError, 'ще не запустив'):
+            game.buzz(room, a, now=109)
+        game.host_action(room, {'type': 'mediaStart'}, now=110)
+        view = self.view(room, a, 113)
+        self.assertEqual((view['waiting'], view['text'], view['playing'], view['mediaTime']),
+                         (False, 'Що за фільм?', True, 3))
+        with self.assertRaisesMessage(GameError, 'вже запущено'):
+            game.host_action(room, {'type': 'mediaStart'}, now=114)
+
+    def test_picture_and_text_open_at_once(self):
+        for q in (0, 3):
+            room, a, _ = make_game()
+            game.host_action(room, {'type': 'open', 't': 0, 'q': q}, now=100)
+            self.assertFalse(self.view(room, a, 101)['waiting'])
+            for action in ({'type': 'mediaStart'}, {'type': 'mediaPlay', 'playing': True}, {'type': 'mediaSeek', 'time': 1}):
+                with self.assertRaises(GameError):
+                    game.host_action(room, action, now=101)
+
+    def test_end_of_loading_and_game_pause_do_not_start_video(self):
+        room, a, b = make_game()
+        go_online(a, b)
+        game.host_action(room, {'type': 'open', 't': 0, 'q': 2}, now=100)
+        self.assertTrue(game.advance(room, 100 + game.LOAD_WAIT_SECONDS))
+        game.host_action(room, {'type': 'pause', 'paused': True}, now=106)
+        game.host_action(room, {'type': 'pause', 'paused': False}, now=107)
+        view = self.view(room, a, 120)
+        self.assertEqual((view['loading'], view['waiting'], view['playing']), (False, True, False))
+
+    def test_seek_moves_everyone(self):
+        room, a, b = self.open_video()
+        game.host_action(room, {'type': 'mediaSeek', 'time': 50.5}, now=115)
+        for player in (a, b):
+            view = self.view(room, player, 117)
+            self.assertEqual((view['mediaTime'], view['mediaSeeks'], view['playing']), (52.5, 1, True))
+        for bad in (-1, None, '5', True, float('nan'), float('inf'), game.MAX_MEDIA_SECONDS + 1):
+            with self.assertRaises(GameError):
+                game.host_action(room, {'type': 'mediaSeek', 'time': bad}, now=118)
+
+    def test_seek_before_start_chooses_first_moment(self):
+        room, a, _ = self.open_video(start=False)
+        game.host_action(room, {'type': 'mediaSeek', 'time': 30}, now=105)
+        self.assertEqual(self.view(room, a, 109)['mediaTime'], 30)
+        game.host_action(room, {'type': 'mediaStart'}, now=110)
+        self.assertEqual(self.view(room, a, 111)['mediaTime'], 31)
+
+    def test_stopped_video_keeps_button_open(self):
+        room, a, _ = self.open_video()
+        game.host_action(room, {'type': 'mediaPlay', 'playing': False}, now=114)
+        self.assertEqual(self.view(room, a, 130)['mediaTime'], 4)
+        press(room, a, now=131)
+        with self.assertRaises(GameError):
+            game.host_action(room, {'type': 'mediaPlay', 'playing': True}, now=132)
+        game.host_action(room, {'type': 'wrong'}, now=133)
+        # Ведучий зупинив відео сам, тож помилка гравця його не запускає
+        self.assertFalse(self.view(room, a, 134)['playing'])
+        game.host_action(room, {'type': 'mediaPlay', 'playing': True}, now=135)
+        self.assertEqual(self.view(room, a, 137)['mediaTime'], 6)
+
+    def test_running_video_goes_on_after_wrong_answer(self):
+        room, a, _ = self.open_video()
+        press(room, a, now=112)
+        game.host_action(room, {'type': 'wrong'}, now=120)
+        self.assertEqual(self.view(room, a, 121)['mediaTime'], 3)
+
+    def test_host_can_replay_after_answer(self):
+        room, a, _ = self.open_video()
+        game.host_action(room, {'type': 'reveal'}, now=115)
+        self.assertFalse(self.view(room, a, 120)['playing'])
+        game.host_action(room, {'type': 'mediaSeek', 'time': 0}, now=120)
+        game.host_action(room, {'type': 'mediaPlay', 'playing': True}, now=120)
+        self.assertEqual(self.view(room, a, 122)['mediaTime'], 2)
+
+    def test_reveal_before_start_shows_question(self):
+        room, a, _ = self.open_video(start=False)
+        game.host_action(room, {'type': 'reveal'}, now=105)
+        view = self.view(room, a, 106)
+        self.assertEqual((view['waiting'], view['text']), (False, 'Що за фільм?'))
+
+    def test_final_video_waits_for_host(self):
+        room, a, _ = make_game()
+        room.final_question = self.VIDEO
+        a.score = 100
+        game.host_action(room, {'type': 'finalStart'}, now=100)
+        game.final_bet(room, a, 10, now=101)
+        view = game.view_for(room, 'player', a.id, now=102)['final']
+        self.assertEqual((view['waiting'], view['playing'], view['timerLeft']), (True, False, None))
+        self.assertNotIn('text', view)
+        with self.assertRaises(GameError):
+            game.host_action(room, {'type': 'finalNext'}, now=103)
+        game.host_action(room, {'type': 'mediaStart'}, now=110)
+        self.assertEqual(room.final.deadline, 110 + game.DEFAULT_ANSWER_SECONDS)
+        game.host_action(room, {'type': 'mediaSeek', 'time': 20}, now=112)
+        restored = game.from_state(json.loads(json.dumps(game.to_state(room))), now=9000)
+        self.assertEqual(game.view_for(restored, 'player', a.id, now=9003)['final']['mediaTime'], 23)
+        game.final_answer(room, a, 'Юпітер', now=114)
+        view = game.view_for(room, 'player', a.id, now=130)['final']
+        self.assertEqual((view['phase'], view['playing'], view['mediaTime']), ('judging', False, 22))
+
+    def test_final_without_players_does_not_wait(self):
+        room, _, _ = make_game()
+        room.final_question = self.VIDEO
+        game.host_action(room, {'type': 'finalStart'}, now=100)
+        self.assertEqual(room.final.phase, 'done')
+
+    def test_room_saved_by_previous_version_still_opens(self):
+        room, _, _ = self.open_video()
+        state = json.loads(json.dumps(game.to_state(room)))
+        for name in ('waiting', 'media_paused', 'seeks'):
+            del state['current'][name]
+        restored = game.from_state(state, now=9000)
+        self.assertTrue(game.view_for(restored, 'host', now=9001)['current']['playing'])
+
+    def test_browser_has_host_controls_and_own_volume(self):
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        for action in ('mediaStart', 'mediaPlay', 'mediaSeek'):
+            self.assertIn(f"type: '{action}'", script)
+        self.assertIn('storageSet(VOLUME_KEY', script)
+        self.assertIn('hidden: !canSetVolume()', script)
+        # Повзунок гучності лишається у фокусі, і пробіл однаково має натискати «ВІДПОВІСТИ»
+        self.assertIn('input:not([type=range]), textarea', script)
+        self.assertIn('!cur.loading && !cur.waiting', script.split('canBuzz() {')[1].split('\n  }')[0])

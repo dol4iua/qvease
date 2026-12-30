@@ -874,6 +874,15 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .buzz:disabled { background: var(--surface-2); color: var(--muted); font-size: 20px; font-weight: 600; letter-spacing: 0; }
 .buzz.is-mine:disabled { background: var(--good); color: var(--on-accent); }
 
+/* Відео й музика: перемотування для всіх у ведучого, гучність у кожного своя */
+
+.media-bar { display: flex; align-items: center; justify-content: center; gap: 8px 12px; padding: 8px 16px; border-top: 1px solid var(--line); }
+.media-bar input[type=range] { min-height: var(--tap); padding: 0; border: 0; background: transparent; accent-color: var(--accent-text); cursor: pointer; }
+.media-bar .media-seek { flex: 1 1 160px; min-width: 0; }
+.media-bar .media-volume { flex: 0 1 120px; min-width: 64px; }
+.media-play, .media-mute { min-width: var(--tap); padding: 0; }
+.media-time { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 /* Бали гравців */
 
 .scores {
@@ -1043,7 +1052,11 @@ dialog::backdrop { background: var(--backdrop); }
   .game-scores { order: 2; }
   .stage { order: 3; }
   .chat { order: 4; width: auto; height: 120px; flex-shrink: 0; border-left: 0; border-top: 1px solid var(--line); }
+  .game-media { order: 3; }
   .game-actions { order: 5; }
+  .media-bar { flex-wrap: wrap; gap: 4px 8px; padding: 4px 12px; }
+  .media-bar .media-seek { flex-basis: 64px; }
+  .media-bar .media-volume { flex-basis: 64px; }
   .scores { border-top: 0; border-bottom: 1px solid var(--line); padding: 6px; }
   .score-card { flex-basis: 92px; padding: 4px 8px; }
 

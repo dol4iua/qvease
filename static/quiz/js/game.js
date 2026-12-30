@@ -6,6 +6,8 @@ const MEDIA_DRIFT_SECONDS = 1.5;
 // Питання, що грають самі за годинником сервера
 const PLAYING_KINDS = ['video', 'audio'];
 const HIDE_CODE_KEY = 'hideRoomCode';
+const VOLUME_KEY = 'mediaVolume';
+const MUTED_KEY = 'mediaMuted';
 const HIDDEN_CODE = '••••••';
 
 const formatMultiplier = (value) => String(value).replace('.', ',');
@@ -43,6 +45,20 @@ const cellIcon = (kind) => {
   return el;
 };
 
+const mediaWord = (kind) => (kind === 'audio' ? 'музику' : 'відео');
+
+// На iPhone гучність міняють лише кнопки телефона, тож повзунок там нічого не робив би
+const canSetVolume = () => {
+  const probe = new Audio();
+  probe.volume = 0.5;
+  return probe.volume === 0.5;
+};
+
+const formatTime = (seconds) => {
+  const whole = Math.floor(Number.isFinite(seconds) ? seconds : 0);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+};
+
 class Game {
   constructor(code, role, token) {
     this.code = code;
@@ -57,6 +73,9 @@ class Game {
     // Відео або звук питання, що грають за годинником сервера
     this.playback = null;
     this.answerMedia = null;
+    // Гучність кожен налаштовує лише собі, браузер памʼятає її між іграми
+    this.volume = Number(storageGet(VOLUME_KEY) ?? 1);
+    this.muted = storageGet(MUTED_KEY) === '1';
     this.textShown = null;
     this.timerEl = null;
     this.timerAt = 0;
@@ -70,6 +89,8 @@ class Game {
 
     this.topbarMount = h('div', { class: 'game-top' });
     this.stageMount = h('div', { class: 'stage' });
+    // Окремо від сцени: вона перемальовується щоразу, і повзунок вислизав би з-під пальця
+    this.mediaMount = h('div', { class: 'game-media' });
     this.actionMount = h('div', { class: 'game-actions' });
     this.scoresMount = h('div', { class: 'game-scores' });
     this.chatList = h('div', { class: 'chat-list', 'aria-live': 'polite' });
@@ -78,7 +99,7 @@ class Game {
     if (role === 'player') {
       document.addEventListener('keydown', (event) => {
         // Пробіл у полі чату чи відповіді супер гри — це просто пробіл
-        if (event.target.matches('input, textarea')) return;
+        if (event.target.matches('input:not([type=range]), textarea')) return;
         if (event.code === 'Space' && !event.repeat && this.canBuzz()) {
           event.preventDefault();
           this.buzz();
@@ -92,7 +113,7 @@ class Game {
       h('div', { class: `game ${this.role}` },
         this.topbarMount,
         h('div', { class: 'game-body' },
-          h('div', { class: 'game-main' }, this.stageMount, this.actionMount),
+          h('div', { class: 'game-main' }, this.stageMount, this.mediaMount, this.actionMount),
           h('aside', { class: 'chat' },
             this.chatList,
             h('form', { class: 'chat-form', onSubmit: (event) => this.sendChat(event) },
@@ -138,6 +159,7 @@ class Game {
 
   tickTimer() {
     this.updateTimerEl();
+    this.updateMediaBar();
     this.sendFinalDraft();
     const expired = this.timerValue() === 0;
     if (expired === this.timerExpired) return;
@@ -219,7 +241,8 @@ class Game {
   canBuzz() {
     const cur = this.state?.current;
     return Boolean(
-      cur && cur.phase === 'open' && !cur.pressed && !cur.paused && !cur.loading && this.timerValue() !== 0
+      cur && cur.phase === 'open' && !cur.pressed && !cur.paused && !cur.loading && !cur.waiting
+        && this.timerValue() !== 0
         && !cur.lockedOut.includes(this.state.me) && (!cur.gift || cur.gift.to === this.state.me),
     );
   }
@@ -375,6 +398,8 @@ class Game {
   render() {
     this.topbarMount.replaceChildren(this.renderTopbar());
     this.stageMount.replaceChildren(this.renderStage());
+    this.setChildren(this.mediaMount, this.playback ? [this.playback.bar] : []);
+    this.updateMediaBar();
     this.setChildren(this.actionMount, [this.renderActionBar()].filter(Boolean));
     this.scoresMount.replaceChildren(this.renderScores());
     this.updateTimerEl();
@@ -490,9 +515,13 @@ class Game {
     else if (PLAYING_KINDS.includes(view.kind)) el = this.renderPlayback(view);
     if (!el) return [];
     this.watchLoad(el.tagName === 'DIV' ? this.playback.el : el, view);
-    const hidden = view.loading && this.state.role !== 'host';
+    const hidden = (view.loading || view.waiting) && this.state.role !== 'host';
     return [
-      hidden ? h('div', { class: 'loading-note', role: 'status' }, 'Завантаження… чекаємо всіх гравців') : null,
+      hidden
+        ? h('div', { class: 'loading-note', role: 'status' }, view.waiting
+          ? `Приготуйся: ведучий зараз запустить ${mediaWord(view.kind)}`
+          : 'Завантаження… чекаємо всіх гравців')
+        : null,
       hidden ? h('div', { class: 'is-hidden-media' }, el) : el,
     ];
   }
@@ -598,6 +627,7 @@ class Game {
         audio: () => h('audio', { class: 'answer-audio', src: cur.answerMedia, controls: true, preload: 'metadata' }),
         image: () => h('img', { class: 'answer-media', src: cur.answerMedia, alt: 'Картинка до відповіді' }),
       }[cur.answerMediaKind]();
+      this.applyVolume(el);
       this.answerMedia = { url: cur.answerMedia, el };
     }
     return this.answerMedia.el;
@@ -629,25 +659,147 @@ class Game {
         ? h('div', { class: 'video-wrap audio-wrap' }, h('div', { class: 'audio-note', 'aria-hidden': 'true' }, '♪'), el,
           unblock)
         : h('div', { class: 'video-wrap' }, el, unblock);
-      this.playback = { url: cur.media, el, unblock, wrap };
+      this.applyVolume(el);
+      // Після перемотування в когось файл довантажується довше. Наздоганяємо решту, але лише раз,
+      // щоб на повільному інтернеті стрибки не йшли по колу
+      el.addEventListener('playing', () => {
+        if (this.playback?.el !== el || this.playback.corrected) return;
+        this.playback.corrected = true;
+        this.alignPlayback(false);
+      });
+      this.playback = { url: cur.media, el, unblock, wrap, seeks: null, corrected: false };
+      Object.assign(this.playback, this.createMediaBar(cur.kind));
     }
     this.syncPlayback();
     return this.playback.wrap;
   }
 
-  syncPlayback() {
-    const cur = this.state.current ?? this.state.final;
-    const { el, unblock } = this.playback;
+  mediaView() {
+    return this.state.current ?? this.state.final;
+  }
+
+  // Де файл має бути цієї миті за годинником сервера
+  mediaPosition() {
+    const cur = this.mediaView();
+    return cur.mediaTime + (cur.playing ? (performance.now() - this.timerAt) / 1000 : 0);
+  }
+
+  mediaEnded() {
     // Годинник гри може піти далі кінця ролика, а play() на завершеному відео запустив би його спочатку
-    const ended = el.duration <= cur.mediaTime;
-    const target = ended ? el.duration : cur.mediaTime;
-    if (Math.abs(el.currentTime - target) > MEDIA_DRIFT_SECONDS) el.currentTime = target;
-    if (cur.playing && !ended) {
-      // Браузер може заборонити автозапуск зі звуком, поки людина нічого не натиснула
-      el.play().catch(() => { unblock.hidden = false; });
+    return this.playback.el.duration <= this.mediaPosition();
+  }
+
+  alignPlayback(force) {
+    const { el } = this.playback;
+    const target = this.mediaEnded() ? el.duration : this.mediaPosition();
+    if (force || Math.abs(el.currentTime - target) > MEDIA_DRIFT_SECONDS) el.currentTime = target;
+  }
+
+  syncPlayback() {
+    const cur = this.mediaView();
+    const { el, unblock } = this.playback;
+    this.alignPlayback(this.playback.seeks !== cur.mediaSeeks);
+    this.playback.seeks = cur.mediaSeeks;
+    this.playback.corrected = false;
+    if (cur.playing && !this.mediaEnded()) {
+      // Браузер може заборонити автозапуск зі звуком, поки людина нічого не натиснула.
+      // Перерваний паузою запуск теж дає помилку, але дозволу людини він не потребує
+      el.play().then(() => { unblock.hidden = true; }, (err) => {
+        if (err.name === 'NotAllowedError') unblock.hidden = false;
+      });
     } else {
       el.pause();
     }
+  }
+
+  applyVolume(el) {
+    el.volume = this.volume;
+    el.muted = this.muted;
+  }
+
+  setVolume(volume, muted) {
+    this.volume = volume;
+    this.muted = muted;
+    storageSet(VOLUME_KEY, String(volume));
+    storageSet(MUTED_KEY, muted ? '1' : '0');
+    for (const media of [this.playback, this.answerMedia]) {
+      if (media?.el.play) this.applyVolume(media.el);
+    }
+    this.updateMediaBar();
+  }
+
+  // Панель під питанням: гучність у кожного своя, а відтворенням і перемотуванням для всіх керує ведучий
+  createMediaBar(kind) {
+    const mute = h('button', { class: 'btn btn-small media-mute', onClick: () => {
+      this.setVolume(this.volume || 1, this.volume > 0 && !this.muted);
+    } });
+    const volume = h('input', {
+      type: 'range', min: 0, max: 100, step: 5, value: 100, class: 'media-volume', 'aria-label': 'Гучність лише для тебе',
+      hidden: !canSetVolume(),
+      onInput: (event) => this.setVolume(event.target.value / 100, false),
+    });
+    if (this.role !== 'host') {
+      return { mute, volume, bar: h('div', { class: 'media-bar' }, mute, volume) };
+    }
+    const play = h('button', { class: 'btn btn-small media-play', onClick: () => this.toggleMedia() });
+    const time = h('span', { class: 'media-time' });
+    const seek = h('input', {
+      type: 'range', min: 0, max: 0, step: 0.5, value: 0, class: 'media-seek',
+      'aria-label': `Перемотати ${mediaWord(kind)} для всіх`,
+      onInput: () => {
+        this.playback.dragging = true;
+        this.updateMediaBar();
+      },
+      onChange: async () => {
+        await this.send({ type: 'mediaSeek', time: Number(seek.value) });
+        if (this.playback) this.playback.dragging = false;
+      },
+    });
+    return { mute, volume, play, time, seek, bar: h('div', { class: 'media-bar' }, play, seek, time, mute, volume) };
+  }
+
+  async toggleMedia() {
+    const { playing } = this.mediaView();
+    if (!this.mediaEnded()) {
+      this.send({ type: 'mediaPlay', playing: !playing });
+      return;
+    }
+    await this.send({ type: 'mediaSeek', time: 0 });
+    if (!playing) this.send({ type: 'mediaPlay', playing: true });
+  }
+
+  updateMediaBar() {
+    if (!this.playback) return;
+    const { el, mute, volume, play, time, seek, dragging } = this.playback;
+    const silent = this.muted || this.volume === 0;
+    mute.textContent = silent ? '🔇' : '🔊';
+    mute.setAttribute('aria-label', silent ? 'Увімкнути звук' : 'Вимкнути звук');
+    mute.title = silent ? 'Увімкнути звук' : 'Вимкнути звук';
+    volume.value = silent ? 0 : Math.round(this.volume * 100);
+    if (!play) return;
+    const cur = this.mediaView();
+    const duration = Number.isFinite(el.duration) ? el.duration : 0;
+    const running = cur.playing && !this.mediaEnded();
+    play.textContent = running ? '⏸' : '▶';
+    play.title = running ? 'Зупинити в усіх' : 'Грати в усіх';
+    play.setAttribute('aria-label', play.title);
+    play.disabled = Boolean(cur.waiting || cur.loading || cur.paused || ['buzzed', 'bets'].includes(cur.phase));
+    seek.disabled = !duration || cur.phase === 'bets';
+    seek.max = duration;
+    if (!dragging) seek.value = Math.min(duration, this.mediaPosition());
+    time.textContent = `${formatTime(Number(seek.value))} / ${formatTime(duration)}`;
+  }
+
+  // Поки ведучий не запустив файл, гравці бачать заставку
+  renderStartControls(view, ...others) {
+    return h('div', { class: 'controls' },
+      h('div', { class: 'controls-status' }, view.loading
+        ? `Гравці бачать заставку. Ще завантажують: ${view.loadingNames.join(', ')}`
+        : 'Гравці бачать заставку'),
+      h('button', { class: 'btn btn-primary', onClick: () => this.send({ type: 'mediaStart' }) },
+        `▶ Запустити ${mediaWord(view.kind)}`),
+      ...others,
+    );
   }
 
   stopPlayback() {
@@ -764,6 +916,7 @@ class Game {
         cancel,
       );
     }
+    if (f.phase === 'question' && f.waiting) return this.renderStartControls(f, cancel);
     if (f.phase === 'question' && f.loading) {
       return h('div', { class: 'controls' },
         h('div', { class: 'controls-status' }, `Чекаємо завантаження: ${f.loadingNames.join(', ')}`),
@@ -797,7 +950,7 @@ class Game {
   // Форма лишається тим самим елементом, поки не зміниться крок: так набране не губиться при оновленнях
   renderFinalPlayerForm() {
     const f = this.state.final;
-    const formKey = `${f.phase}|${f.loading}|${f.myBet}|${f.myAnswer}`;
+    const formKey = `${f.phase}|${f.waiting}|${f.loading}|${f.myBet}|${f.myAnswer}`;
     if (this.finalForm?.key === formKey) return this.finalForm.el;
     let el;
     let input = null;
@@ -821,6 +974,8 @@ class Game {
       h('button', { class: 'btn btn-primary', type: 'submit' }, 'Поставити'));
     } else if (f.phase === 'bets') {
       el = status(`Твоя ставка: ${formatScore(f.myBet)}. Чекаємо інших гравців`);
+    } else if (f.phase === 'question' && f.waiting) {
+      el = status('Чекаємо, поки ведучий запустить питання');
     } else if (f.phase === 'question' && f.loading) {
       el = status('Завантаження питання…');
     } else if (f.phase === 'question') {
@@ -846,9 +1001,11 @@ class Game {
 
   renderTimeButtons() {
     const cur = this.state.current;
+    // У відео й музики є ще своя пауза, після якої кнопка в гравців лишається відкритою
+    const what = PLAYING_KINDS.includes(cur.kind) ? ' гри' : '';
     return [
       h('button', { class: 'btn', onClick: () => this.send({ type: 'pause', paused: !cur.paused }) },
-        cur.paused ? '▶ Продовжити' : '⏸ Пауза'),
+        cur.paused ? `▶ Продовжити${what && ' гру'}` : `⏸ Пауза${what}`),
       this.timerValue() === 0
         ? h('button', { class: 'btn', onClick: () => this.send({ type: 'restartTimer' }) }, 'Ще час')
         : null,
@@ -874,6 +1031,12 @@ class Game {
           `Неправильно ${positive ? '−' : '+'}${points}`),
         h('button', { class: 'btn', onClick: () => this.send({ type: 'pass' }) }, 'Без балів'),
         ...this.renderTimeButtons(),
+      );
+    }
+    if (cur.phase === 'open' && cur.waiting) {
+      return this.renderStartControls(cur,
+        h('button', { class: 'btn', onClick: () => this.send({ type: 'reveal' }) }, 'Показати відповідь'),
+        h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'close' }) }, 'До табло без показу'),
       );
     }
     if (cur.phase === 'open' && cur.loading) {
@@ -942,6 +1105,8 @@ class Game {
       label = mine ? 'Твоя черга: відповідай голосом або в чаті!' : `Відповідає ${this.playerName(cur.buzzer)}`;
     } else if (cur.phase === 'revealed') {
       label = 'Питання закрито';
+    } else if (cur.waiting) {
+      label = 'Приготуйся…';
     } else if (cur.loading) {
       label = 'Завантаження…';
     } else if (cur.pressed) {
