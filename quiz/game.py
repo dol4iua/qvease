@@ -1084,6 +1084,7 @@ AUDIO_EXTENSIONS = ('.mp3', '.m4a', '.ogg', '.wav', '.flac')
 def _media_kind(path):
     if path.startswith('https://www.youtube.com/'):
         return 'youtube'
+    path = path.partition('?')[0]
     if path.endswith(VIDEO_EXTENSIONS):
         return 'video'
     return 'audio' if path.endswith(AUDIO_EXTENSIONS) else 'image'

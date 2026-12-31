@@ -69,7 +69,10 @@ def media_url(file):
     """Адреса файлу питання для браузера. Посилання на YouTube лежить у тому самому полі, що й шлях до файлу."""
     if not file:
         return ''
-    return file.name if is_youtube(file.name) else file.url
+    if is_youtube(file.name):
+        return file.name
+    # Браузери й Cloudflare зберігають файл за адресою, тож виправлений міграцією 0014 файл потребує нової
+    return f'{file.url}?v=2' if file.name.endswith(('.mp4', '.m4a')) else file.url
 
 
 def _public_address(host, port):

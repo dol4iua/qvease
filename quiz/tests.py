@@ -2799,6 +2799,18 @@ class RecordedVideoTests(TestCase):
         self.assertEqual((Path(self.root) / 'questions/picture.png').read_bytes(), data)
 
 
+class MediaAddressTests(TestCase):
+    def test_fixed_recordings_get_new_address_past_caches(self):
+        for name, version in (('a.mp4', '?v=2'), ('a.m4a', '?v=2'), ('a.webm', ''), ('a.png', ''), ('a.mp3', '')):
+            file = SimpleNamespace(name=f'questions/{name}', url=f'/media/questions/{name}')
+            with self.subTest(name=name):
+                self.assertEqual(media_links.media_url(file), f'/media/questions/{name}{version}')
+
+    def test_version_does_not_change_kind(self):
+        self.assertEqual(game._media_kind('/media/questions/a.mp4?v=2'), 'video')
+        self.assertEqual(game._media_kind('/media/questions/a.m4a?v=2'), 'audio')
+
+
 class MediaServingTests(TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
