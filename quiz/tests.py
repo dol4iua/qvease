@@ -6,18 +6,22 @@ import re
 import shutil
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 from datetime import timedelta
-from io import StringIO
+from importlib import import_module
+from io import BytesIO, StringIO
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from allauth.socialaccount.models import SocialAccount
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -34,7 +38,7 @@ from PIL import Image
 
 from core.settings import static_version
 
-from . import buzzinga, editor, game, media_links, rooms
+from . import buzzinga, editor, game, media_links, mp4, rooms
 from .game import GameError
 from .login_throttle import MAX_FAILURES
 from .forms import ProfileForm
@@ -2731,6 +2735,70 @@ class ProfileTests(TestCase):
         self.assertNotIn('Створити кімнату', script)
 
 
+def mp4_box(kind, body=b''):
+    return struct.pack('>I4s', len(body) + 8, kind) + body
+
+
+def recorded_mp4(version=1, fragmented=True, brands=5, fixed=False):
+    """Відео, як його записує Chrome (fixed=False), і яким воно має бути, щоб Firefox знав тривалість."""
+    long = 'Q' if version else 'I'
+    head = version << 24
+    moov = mp4_box(b'mvhd', struct.pack(f'>I{long}{long}I{long}I', head, 7, 7, 1000, 13988, 0))
+    mdhd = mp4_box(b'mdhd', struct.pack(f'>I{long}{long}I{long}I', head, 7, 7, 30000, 0 if fixed else 13989, 0))
+    moov += mp4_box(b'trak', mp4_box(b'tkhd', b't' * 24) + mp4_box(b'mdia', mdhd))
+    has_total = fixed and brands >= 4
+    if fragmented:
+        total = mp4_box(b'mehd', struct.pack('>II', 0, 13988)) if has_total else b''
+        moov += mp4_box(b'mvex', total + mp4_box(b'trex', b'x' * 24))
+    ftyp = mp4_box(b'ftyp', b'isom' * (2 + brands - (4 if has_total else 0)))
+    return ftyp + mp4_box(b'moov', moov) + mp4_box(b'moof', b'mdhd' * 8) + mp4_box(b'mdat', b'mdhd' * 50)
+
+
+class RecordedVideoTests(TestCase):
+    """Firefox не знає тривалості відео, записаного браузером, доки не виправити його опис."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        override = override_settings(MEDIA_ROOT=self.root)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.user = User.objects.create_user('recorder', password='x')
+
+    def test_upload_moves_duration_to_its_place(self):
+        for version, brands, kind in product((0, 1), (2, 5), ('video', 'audio')):
+            data, fixed = recorded_mp4(version, brands=brands), recorded_mp4(version, brands=brands, fixed=True)
+            # Кадри мають лишитися на своїх місцях: ці місця записані у файлі
+            self.assertEqual((len(data), data.index(b'moof')), (len(fixed), fixed.index(b'moof')))
+            with self.subTest(version=version, brands=brands, kind=kind):
+                saved = editor.save_upload(SimpleUploadedFile('v.mp4', data), kind, self.user)
+                self.assertEqual((Path(self.root) / saved['media']).read_bytes(), fixed)
+
+    def test_ordinary_fixed_or_broken_file_is_left_alone(self):
+        recorded = recorded_mp4()
+        whole_moov = recorded.index(b'moof') - 4
+        for data in [recorded_mp4(fragmented=False), recorded_mp4(fixed=True), b'', b'\x00\x00\x00\x18ftypmp42',
+                     *(recorded[:size] for size in range(whole_moov))]:
+            with self.subTest(size=len(data)):
+                file = BytesIO(data)
+                self.assertFalse(mp4.fix_recorded_mp4(file))
+                self.assertEqual(file.getvalue(), data)
+
+    def test_migration_fixes_old_uploads_and_skips_missing(self):
+        data = recorded_mp4()
+        (Path(self.root) / 'questions').mkdir()
+        for name in ('old.mp4', 'picture.png'):
+            (Path(self.root) / 'questions' / name).write_bytes(data)
+        for name in ('gone.mp4', 'old.mp4', 'picture.png'):
+            MediaUpload.objects.create(owner=self.user, path=f'questions/{name}', size=1)
+        migration = import_module('quiz.migrations.0014_fix_recorded_video_duration')
+        with patch('builtins.print') as log:
+            migration.fix_uploads(apps, None)
+        self.assertIn('gone.mp4', log.call_args.args[0])
+        self.assertEqual((Path(self.root) / 'questions/old.mp4').read_bytes(), recorded_mp4(fixed=True))
+        self.assertEqual((Path(self.root) / 'questions/picture.png').read_bytes(), data)
+
+
 class MediaServingTests(TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -3627,7 +3695,9 @@ class HostMediaControlTests(TestCase):
         closing = script.split('  renderClosing(only) {')[1].split('\n  }')[0]
         for action in ("type: 'reveal'", "'До табло без показу'"):
             self.assertEqual((script.count(action), closing.count(action)), (1, 1), action)
-        self.assertRegex(styles, r'\.controls-closing \{[^}]*margin-left: 80px')
+        # Головна кнопка по центру, а ці — у правому краї, біля чату
+        self.assertRegex(styles, r'\.controls-closing \{ flex: 1 1 0;[^}]*justify-content: flex-end;[^}]*margin-left: 80px')
+        self.assertIn(".controls:has(.controls-closing)::before { content: ''; flex: 1 1 0; margin-right: 80px; }", styles)
 
     def test_player_card_loads_history(self):
         script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')

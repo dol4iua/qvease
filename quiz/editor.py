@@ -13,6 +13,7 @@ from PIL import Image, UnidentifiedImageError
 from .game import GameError
 from .media_links import fetch, fetch_limit, is_youtube, media_url, youtube_url
 from .models import FinalQuestion, MediaUpload, Question, Round, Tag, Theme
+from .mp4 import fix_recorded_mp4
 
 MAX_TAGS = 5
 MAX_ROUNDS = 20
@@ -225,6 +226,9 @@ def save_upload(upload, kind, user):
     _check_free_space(upload, user)
     # Розширення визначає вміст файлу, а не імʼя від користувача
     path = default_storage.save(f'questions/{uuid.uuid4().hex}.{extension}', upload)
+    if extension in ('mp4', 'm4a'):
+        with default_storage.open(path, 'r+b') as file:
+            fix_recorded_mp4(file)
     MediaUpload.objects.create(owner=user, path=Path(path).as_posix(), size=upload.size)
     return {'media': Path(path).as_posix(), 'mediaUrl': default_storage.url(path)}
 
