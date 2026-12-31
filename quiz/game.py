@@ -150,6 +150,8 @@ class Room:
     multiplier: float = 1
     # Хто останнім відповів правильно: він дарує питання-дарунок
     last_correct: str | None = None
+    # Представлення категорій: номер теми раунду, яку всі бачать замість табло. None — звичайна гра
+    intro: int | None = None
 
 
 def generate_code(is_taken):
@@ -1053,6 +1055,14 @@ def host_action(room, action, now=None):
                 _reopen(room, now)
         if room.final:
             _final_drop(room, player.id, now)
+    elif kind == 'intro':
+        # Ведучий гортає назви категорій раунду, порожній index повертає табло
+        index = action.get('index')
+        if room.current or room.final or room.finished:
+            raise GameError('Спочатку закрий поточне питання', 409)
+        if index is not None and (type(index) is not int or not 0 <= index < len(current_round(room)['themes'])):
+            raise GameError('Категорію не знайдено', 404)
+        room.intro = index
     elif kind == 'finish':
         _remember_unjudged(room, now)
         room.current = None
@@ -1061,6 +1071,9 @@ def host_action(room, action, now=None):
         room.finished = False
     else:
         raise GameError('Невідома дія')
+
+    if kind in ('open', 'round', 'finalStart', 'finish'):
+        room.intro = None
 
 
 _HIDDEN_LETTER = re.compile(r'[^\s\-–—/]')
@@ -1229,6 +1242,7 @@ def view_for(room, role, player_id=None, now=None):
         'answerSeconds': room.answer_seconds,
         'multiplier': room.multiplier,
         'roundIndex': room.round_index,
+        'intro': room.intro,
         'rounds': [
             {
                 'name': round_['name'],

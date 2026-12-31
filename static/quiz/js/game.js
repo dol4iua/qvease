@@ -97,6 +97,8 @@ class Game {
     this.loadReported = null;
     // Поле ставки чи відповіді супер гри живе між оновленнями, щоб не губився набраний текст
     this.finalForm = null;
+    // Назва категорії теж живе між оновленнями: інакше її поява програвалася б знову від кожної події гри
+    this.introCard = null;
 
     this.topbarMount = h('div', { class: 'game-top' });
     this.stageMount = h('div', { class: 'stage' });
@@ -115,6 +117,13 @@ class Game {
           event.preventDefault();
           this.buzz();
         }
+      });
+    } else {
+      document.addEventListener('keydown', (event) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+        if (!step || event.repeat || !this.introActive() || event.target.matches('input, textarea, select')) return;
+        event.preventDefault();
+        this.stepIntro(step);
       });
     }
   }
@@ -428,7 +437,7 @@ class Game {
 
   render() {
     this.topbarMount.replaceChildren(this.renderTopbar());
-    this.stageMount.replaceChildren(this.renderStage());
+    this.setChildren(this.stageMount, [this.renderStage()]);
     this.setChildren(this.mediaMount, this.playback ? [this.playback.bar] : []);
     this.updateMediaBar();
     this.setChildren(this.actionMount, [this.renderActionBar()].filter(Boolean));
@@ -523,7 +532,44 @@ class Game {
     this.textShown = null;
     this.stopPlayback();
     this.stopAnswerMedia();
+    if (this.introActive()) return this.renderIntro();
+    this.introCard = null;
     return this.renderBoard();
+  }
+
+  introActive() {
+    const s = this.state;
+    return Boolean(s && s.intro !== null && !s.current && !s.final && !s.finished);
+  }
+
+  renderIntro() {
+    const s = this.state;
+    const key = `${s.roundIndex}-${s.intro}`;
+    if (this.introCard?.key !== key) {
+      const el = h('div', { class: 'intro' },
+        h('p', { class: 'intro-count' }, `${s.rounds.length > 1 ? `${s.rounds[s.roundIndex].name} · ` : ''}Категорія ${s.intro + 1} з ${s.themes.length}`),
+        h('h2', { class: 'intro-name' }, s.themes[s.intro].name || 'Без назви'),
+      );
+      this.introCard = { key, el };
+    }
+    return this.introCard.el;
+  }
+
+  // Після останньої категорії гортання вперед повертає табло
+  stepIntro(step) {
+    const index = this.state.intro + step;
+    if (index < 0) return;
+    this.send({ type: 'intro', index: index < this.state.themes.length ? index : null });
+  }
+
+  renderIntroControls() {
+    const s = this.state;
+    const isLast = s.intro === s.themes.length - 1;
+    return h('div', { class: 'controls' },
+      h('button', { class: 'btn', disabled: s.intro === 0, onClick: () => this.stepIntro(-1) }, '← Назад'),
+      h('button', { class: 'btn btn-primary', onClick: () => this.stepIntro(1) }, isLast ? 'До табло' : 'Далі →'),
+      isLast ? null : h('button', { class: 'btn btn-ghost', onClick: () => this.send({ type: 'intro', index: null }) }, 'Пропустити'),
+    );
   }
 
   renderBoard() {
@@ -861,7 +907,8 @@ class Game {
     if (s.finished) return null;
     if (s.final) return s.role === 'host' ? this.renderFinalHostControls() : this.renderFinalPlayerForm();
     if (s.current) return s.role === 'host' ? this.renderHostControls() : this.renderBuzzer();
-    return s.role === 'host' ? this.renderBoardControls() : null;
+    if (s.role !== 'host') return null;
+    return this.introActive() ? this.renderIntroControls() : this.renderBoardControls();
   }
 
   renderBoardControls() {
@@ -872,6 +919,7 @@ class Game {
           onClick: () => this.send({ type: 'round', index }),
         }, `${round.name} (${round.left})`))
       : [];
+    buttons.push(h('button', { class: 'btn', onClick: () => this.send({ type: 'intro', index: 0 }) }, 'Представити категорії питань'));
     if (s.hasFinal) {
       const allPlayed = s.rounds.every((round) => round.left === 0);
       buttons.push(h('button', {
@@ -882,7 +930,7 @@ class Game {
         },
       }, '★ Супер гра'));
     }
-    return buttons.length ? h('div', { class: 'controls' }, buttons) : null;
+    return h('div', { class: 'controls' }, buttons);
   }
 
   renderFinal() {

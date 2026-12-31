@@ -910,6 +910,62 @@ class ChatTests(TestCase):
         self.assertEqual(len(room.chat), game.CHAT_HISTORY)
 
 
+class CategoryIntroTests(TestCase):
+    def setUp(self):
+        self.room, self.player, _ = make_game()
+
+    def show(self, index):
+        game.host_action(self.room, {'type': 'intro', 'index': index})
+
+    def shown(self):
+        return game.view_for(self.room, 'player', self.player.id)['intro']
+
+    def test_everyone_sees_category_until_host_returns_board(self):
+        self.assertIsNone(self.shown())
+        for index in range(len(self.room.rounds[0]['themes'])):
+            self.show(index)
+            self.assertEqual(self.shown(), index)
+            self.assertEqual(game.view_for(self.room, 'host')['intro'], index)
+        self.show(None)
+        self.assertIsNone(self.shown())
+        self.assertEqual(self.room.used, [])
+
+    def test_wrong_category_is_rejected(self):
+        for index in (-1, len(self.room.rounds[0]['themes']), '0', True, 0.0):
+            with self.assertRaises(GameError):
+                self.show(index)
+        self.assertIsNone(self.shown())
+
+    def test_cannot_start_during_question_or_after_finish(self):
+        game.host_action(self.room, {'type': 'open', 't': 0, 'q': 0})
+        with self.assertRaises(GameError):
+            self.show(0)
+        game.host_action(self.room, {'type': 'finish'})
+        with self.assertRaises(GameError):
+            self.show(0)
+
+    def test_next_step_of_game_ends_intro(self):
+        for action in ({'type': 'round', 'index': 1}, {'type': 'open', 't': 0, 'q': 0}, {'type': 'finish'}):
+            self.show(0)
+            game.host_action(self.room, action)
+            self.assertIsNone(self.shown(), action)
+            game.host_action(self.room, {'type': 'close'})
+
+    def test_survives_restart_and_old_state_without_field(self):
+        self.show(0)
+        state = json.loads(json.dumps(game.to_state(self.room)))
+        self.assertEqual(game.from_state(state).intro, 0)
+        del state['intro']
+        self.assertIsNone(game.from_state(state).intro)
+
+    def test_script_has_button_and_steps(self):
+        script = (settings.BASE_DIR / 'static/quiz/js/game.js').read_text(encoding='utf-8')
+        self.assertIn("'Представити категорії питань'", script)
+        self.assertIn("index: index < this.state.themes.length ? index : null", script)
+        # Та сама картка між оновленнями, інакше поява назви програється знову
+        self.assertIn('this.setChildren(this.stageMount, [this.renderStage()]);', script)
+
+
 class PersistenceTests(TestCase):
     def test_state_round_trip_keeps_game(self):
         room, a, _ = make_game()

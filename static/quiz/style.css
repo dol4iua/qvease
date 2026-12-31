@@ -747,7 +747,7 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .text-new { animation: text-appear .25s ease-out; }
 @keyframes text-appear { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .text-new { animation: none; }
+  .text-new, .intro-count, .intro-name { animation: none; }
   * { transition: none !important; }
 }
 
@@ -790,6 +790,12 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 /* Файл питання вантажиться невидимим, щоб усі побачили його одночасно */
 .is-hidden-media { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .loading-note { font-size: clamp(18px, 3cqw, 30px); font-weight: 600; color: var(--muted); }
+
+/* Представлення категорій */
+.intro { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 16px; padding: 24px; text-align: center; overflow-y: auto; }
+.intro-count { margin: 0; font-size: clamp(15px, 2cqw, 22px); color: var(--muted); animation: text-appear .4s ease-out; }
+.intro-name { max-width: 100%; font-size: clamp(34px, min(9cqw, 22cqh), 120px); line-height: 1.1; text-wrap: balance; overflow-wrap: anywhere; animation: intro-name .6s cubic-bezier(.16, 1, .3, 1); }
+@keyframes intro-name { from { opacity: 0; transform: translateY(24px) scale(.94); } }
 
 /* Супер гра */
 .final-theme { font-size: clamp(26px, 5cqw, 52px); font-weight: 700; overflow-wrap: anywhere; }
