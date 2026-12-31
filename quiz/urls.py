@@ -25,7 +25,9 @@ urlpatterns = [
     path('r/<str:code>', views.play_page, name='play'),
 
     path('api/quizzes/<int:pk>', views.quiz_api),
+    path('api/quizzes/<int:pk>/buzzinga', views.quiz_buzzinga),
     path('api/media', views.upload_media),
+    path('api/media/import', views.import_media),
     path('api/rooms/<str:code>/info', views.info),
     path('api/rooms/<str:code>/join-info', views.join_info),
     path('api/rooms/<str:code>/join', views.join),

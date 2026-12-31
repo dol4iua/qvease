@@ -11,6 +11,7 @@ from django.db.models import Sum
 from PIL import Image, UnidentifiedImageError
 
 from .game import GameError
+from .media_links import fetch, fetch_limit, is_youtube, media_url, youtube_url
 from .models import FinalQuestion, MediaUpload, Question, Round, Tag, Theme
 
 MAX_TAGS = 5
@@ -59,9 +60,9 @@ def quiz_to_json(quiz):
                                 'text': question.text,
                                 'answer': question.answer,
                                 'media': question.media.name,
-                                'mediaUrl': question.media.url if question.media else '',
+                                'mediaUrl': media_url(question.media),
                                 'answerMedia': question.answer_media.name,
-                                'answerMediaUrl': question.answer_media.url if question.answer_media else '',
+                                'answerMediaUrl': media_url(question.answer_media),
                                 'gift': question.is_gift,
                             }
                             for question in theme.questions.all()
@@ -86,14 +87,14 @@ def _final_to_json(quiz):
         'text': final.text,
         'answer': final.answer,
         'media': final.media.name,
-        'mediaUrl': final.media.url if final.media else '',
+        'mediaUrl': media_url(final.media),
         'answerMedia': final.answer_media.name,
-        'answerMediaUrl': final.answer_media.url if final.answer_media else '',
+        'answerMediaUrl': media_url(final.answer_media),
     }
 
 
 def _media_path(value):
-    return value if isinstance(value, str) and MEDIA_PATH.match(value) else ''
+    return value if isinstance(value, str) and (MEDIA_PATH.match(value) or is_youtube(value)) else ''
 
 
 def _clean_question(data):
@@ -101,6 +102,8 @@ def _clean_question(data):
     kinds = {value for value, _ in Question.KINDS}
     kind = data.get('kind') if data.get('kind') in kinds else Question.TEXT
     media = _media_path(data.get('media'))
+    if kind == Question.IMAGE and is_youtube(media):
+        media = ''
     return {
         'points': _points(data.get('points')),
         'kind': kind,
@@ -224,3 +227,16 @@ def save_upload(upload, kind, user):
     path = default_storage.save(f'questions/{uuid.uuid4().hex}.{extension}', upload)
     MediaUpload.objects.create(owner=user, path=Path(path).as_posix(), size=upload.size)
     return {'media': Path(path).as_posix(), 'mediaUrl': default_storage.url(path)}
+
+
+def import_media(url, kind, user):
+    """Картинку чи звук за посиланням копіює до нас, щоб гра не залежала від чужого сайту. YouTube лишає посиланням."""
+    if not isinstance(url, str):
+        raise GameError('Некоректне посилання на файл')
+    link = youtube_url(url)
+    if link and kind != Question.IMAGE:
+        return {'media': link, 'mediaUrl': link}
+    if kind == Question.VIDEO:
+        raise GameError('Це не посилання на відео YouTube')
+    with fetch(url, fetch_limit(kind)) as upload:
+        return save_upload(upload, kind, user)

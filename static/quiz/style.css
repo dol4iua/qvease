@@ -548,7 +548,7 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .editor-add-theme { flex: 0 0 96px; min-height: 108px; font-weight: 600; }
 
 .editor-final { margin-top: 48px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
-.editor-final h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.editor-final h2, .editor-buzzinga h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .editor-final .field-help { margin: 0; max-width: 640px; }
 .editor-final-card { width: min(240px, 100%); }
 .editor-final-card .editor-cell { width: 100%; }
@@ -569,6 +569,16 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
 .q-answer-media { display: flex; flex-direction: column; gap: 6px; }
 .q-audio { width: 100%; }
 .q-question-media:empty { display: none; }
+.q-question-media { display: flex; flex-direction: column; gap: 6px; }
+.q-youtube { display: flex; gap: 8px; }
+.q-youtube input { flex: 1; min-width: 0; }
+.q-youtube-clip { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.q-youtube-clip > div { width: 100%; }
+.q-youtube-times { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.youtube-frame { display: block; width: 100%; max-width: 640px; aspect-ratio: 16 / 9; margin: 0 auto; border: 0; border-radius: 10px; background: var(--media-dark); }
+.editor-buzzinga { display: flex; flex-direction: column; gap: 12px; margin-top: 40px; }
+.editor-buzzinga p, .editor-buzzinga .field-help { margin: 0; }
+.editor-buzzinga ul { margin: 8px 0 0; padding-left: 20px; color: var(--muted); overflow-wrap: anywhere; }
 .q-paste-hint { margin: 0; font-size: 13px; }
 
 /* Гра */
@@ -640,8 +650,26 @@ a.tag.tag-small:hover { background: var(--surface-2); color: var(--text); }
   flex: 1;
   min-height: 0;
   container-type: size;
+  position: relative;
+  overflow: hidden;
   background: var(--board);
 }
+.stage-screen { height: 100%; }
+
+/* Плеєр YouTube лежить поверх питання в окремому шарі: від перенесення в сторінці iframe починається спочатку */
+.youtube-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.youtube-box { width: min(100%, 640px, 97cqh); aspect-ratio: 16 / 9; border-radius: 10px; background: var(--media-dark); }
+.video-wrap:has(.youtube-box) { width: 100%; }
+.youtube-box.is-answer { width: min(80cqw, 560px, 80cqh); max-width: 100%; margin: 8px auto; }
+.youtube-audio { margin: 8px auto; }
+.youtube-audio:empty { display: none; }
+.youtube-error { margin: 0; padding: 16px; font-size: 16px; color: var(--muted); }
+.youtube-holder { position: absolute; width: 320px; height: 200px; overflow: hidden; border-radius: 10px; opacity: 0; }
+.youtube-holder.is-visible { opacity: 1; }
+.youtube-holder.is-visible.has-controls { pointer-events: auto; }
+/* Вищий за рамку, щоб назва відео, яка часто є відповіддю, лишалася за краєм */
+.youtube-holder iframe { position: absolute; left: 0; top: -60px; width: 100%; height: calc(100% + 120px); border: 0; }
+.youtube-holder.has-controls iframe { top: 0; height: 100%; }
 
 .board {
   height: 100%;

@@ -1,4 +1,5 @@
 import codecs
+import csv
 import io
 import json
 import re
@@ -12,6 +13,7 @@ import time
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from allauth.socialaccount.models import SocialAccount
@@ -20,6 +22,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -31,7 +34,7 @@ from PIL import Image
 
 from core.settings import static_version
 
-from . import editor, game, rooms
+from . import buzzinga, editor, game, media_links, rooms
 from .game import GameError
 from .login_throttle import MAX_FAILURES
 from .forms import ProfileForm
@@ -3640,3 +3643,242 @@ class HostMediaControlTests(TestCase):
         # Повзунок гучності лишається у фокусі, і пробіл однаково має натискати «ВІДПОВІСТИ»
         self.assertIn('input:not([type=range]), textarea', script)
         self.assertIn('!cur.loading && !cur.waiting', script.split('canBuzz() {')[1].split('\n  }')[0])
+
+
+CLIP = 'https://www.youtube.com/watch?v=zNO0kxTClYo&start=112&end=126'
+BUZZINGA_HEADER = ('round,col,cat,catDescription,row,customValue,clueText,correctResponse,isDailyDouble,clueType,topCaption,'
+                   'bottomCaption,answerType,answerTopCaption,answerBottomCaption,buzzerActivationMode,isAudioOnly,'
+                   'isAnswerAudioOnly')
+
+
+class YoutubeLinkTests(TestCase):
+    def test_all_link_forms_become_one(self):
+        plain = 'https://www.youtube.com/watch?v=zNO0kxTClYo'
+        for raw, expected in {
+            'https://youtu.be/zNO0kxTClYo?si=abc': plain,
+            'youtube.com/shorts/zNO0kxTClYo': plain,
+            'https://www.youtube.com/embed/zNO0kxTClYo': plain,
+            'https://m.youtube.com/watch?list=x&v=zNO0kxTClYo&t=1m30s': f'{plain}&start=90',
+            CLIP: CLIP,
+            f'{plain}&start=50&end=40': f'{plain}&start=50',
+        }.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(media_links.youtube_url(raw), expected)
+
+    def test_foreign_and_broken_links_are_rejected(self):
+        for raw in ('', None, 'https://evil.com/watch?v=zNO0kxTClYo', 'https://youtube.com.evil.com/watch?v=zNO0kxTClYo',
+                    'https://youtu.be/short', 'https://www.youtube.com/watch?v=zNO0kxTClY"', 'http://[bad'):
+            with self.subTest(raw=raw):
+                self.assertEqual(media_links.youtube_url(raw), '')
+
+    def test_only_canonical_link_can_be_saved(self):
+        for value in (CLIP, f'{CLIP}&audio=1'):
+            self.assertTrue(media_links.is_youtube(value))
+        for value in ('', None, f'{CLIP}&x=1', 'https://youtu.be/zNO0kxTClYo', f'{CLIP}\n',
+                      'https://www.youtube.com/watch?v=zNO0kxTClYo&start=9&end=5'):
+            self.assertFalse(media_links.is_youtube(value), value)
+
+
+class YoutubeQuestionTests(RoomTestCase):
+    def save(self, **question):
+        data = {'points': 100, 'kind': 'video', 'text': '', 'answer': 'Так', 'media': CLIP, 'mediaUrl': CLIP, **question}
+        body = {'title': 'Кліпи', 'rounds': [{'name': 'Р', 'themes': [{'name': 'Т', 'questions': [data]}]}],
+                'final': {**data, 'theme': 'Фінал'}}
+        self.assertEqual(self.host.put(f'/api/quizzes/{self.quiz.pk}', body, content_type='application/json').status_code, 200)
+        return self.host.get(f'/api/quizzes/{self.quiz.pk}').json()
+
+    def test_link_is_saved_and_reaches_room(self):
+        saved = self.save(answerMedia=f'{CLIP}&audio=1')
+        for question in (saved['rounds'][0]['themes'][0]['questions'][0], saved['final']):
+            self.assertEqual((question['media'], question['mediaUrl']), (CLIP, CLIP))
+            self.assertEqual(question['answerMediaUrl'], f'{CLIP}&audio=1')
+        snapshot = rooms.quiz_snapshot(self.quiz)[0]['themes'][0]['questions'][0]
+        self.assertEqual((snapshot['media'], snapshot['answer_media']), (CLIP, f'{CLIP}&audio=1'))
+        self.assertEqual(rooms.final_snapshot(self.quiz)['media'], CLIP)
+        self.assertEqual(game._media_kind(snapshot['answer_media']), 'youtube')
+
+    def test_audio_question_takes_link_and_image_does_not(self):
+        first = lambda saved: saved['rounds'][0]['themes'][0]['questions'][0]['media']
+        self.assertEqual(first(self.save(kind='audio')), CLIP)
+        self.assertEqual(first(self.save(kind='image')), '')
+        self.assertEqual(first(self.save(media='https://evil.com/x.mp4')), '')
+
+    def test_import_endpoint_normalizes_link(self):
+        response = post_json(self.host, '/api/media/import', {'url': 'https://youtu.be/zNO0kxTClYo?t=5', 'kind': 'video'})
+        self.assertEqual(response.json()['media'], 'https://www.youtube.com/watch?v=zNO0kxTClYo&start=5')
+        self.assertEqual(post_json(self.host, '/api/media/import', {'url': 'https://x.com/', 'kind': 'video'}).status_code, 400)
+        self.assertEqual(post_json(Client(), '/api/media/import', {'url': CLIP, 'kind': 'video'}).status_code, 401)
+
+
+class MediaFetchTests(TestCase):
+    def test_internal_addresses_are_closed(self):
+        for url in ('http://127.0.0.1/', 'http://10.0.0.5/x.png', 'http://192.168.1.1/', 'http://169.254.169.254/',
+                    'http://0.0.0.0/', 'http://100.64.0.1/', 'file:///etc/passwd', 'http://127.0.0.1:5432/', '', 'http://[x'):
+            with self.subTest(url=url), self.assertRaises(GameError):
+                media_links.fetch(url, 1)
+
+    def test_redirect_to_internal_address_is_closed(self):
+        reply = SimpleNamespace(status=302, headers={'Location': 'http://127.0.0.1/secret'})
+        with patch.object(media_links, '_public_address', side_effect=['8.8.8.8', GameError('не можна')]) as check, \
+                patch('urllib3.HTTPConnectionPool.request', return_value=reply), self.assertRaisesMessage(GameError, 'не можна'):
+            media_links.fetch('http://example.com/a.png', 1)
+        self.assertEqual(check.call_args.args, ('127.0.0.1', 80))
+
+    def test_big_file_is_stopped(self):
+        reply = SimpleNamespace(stream=lambda *args, **kwargs: iter([b'0' * 700_000] * 5))
+        with self.assertRaisesMessage(GameError, 'більший за 1 МБ'):
+            media_links._store(reply, 1, time.monotonic() + 60)
+
+
+class BuzzingaTests(RoomTestCase):
+    MEDIA = 'http://testserver/media/'
+
+    def parse(self, *lines):
+        return buzzinga.parse('\r\n'.join((BUZZINGA_HEADER, *lines)).encode(), self.MEDIA)
+
+    def fill(self, *rounds, final=None):
+        """Раунд — список тем, тема — (назва, [питання])."""
+        editor.save_quiz(self.quiz, {'title': 'Пак', 'final': final, 'rounds': [
+            {'name': f'Р{number}', 'themes': [{'name': name, 'questions': questions} for name, questions in themes]}
+            for number, themes in enumerate(rounds, start=1)]})
+        self.quiz.refresh_from_db()
+
+    def export(self):
+        table, notes = buzzinga.export(self.quiz, lambda url: f'http://testserver{url}')
+        return table, list(csv.DictReader(io.StringIO(table))), notes
+
+    def question(self, points, **data):
+        return {'points': points, 'kind': 'text', 'text': f'Питання {points}', 'answer': 'Так', **data}
+
+    def test_export_has_buzzinga_shape(self):
+        self.fill([('Музика', [self.question(100), self.question(200, gift=True)])], final=self.question(0, theme='Кіно'))
+        table, rows, notes = self.export()
+        self.assertTrue(table.startswith(BUZZINGA_HEADER + '\r\n'))
+        # 2 раунди × 6 категорій × (5 питань і порожній рядок) + фінал
+        self.assertEqual(len(rows), 2 * 6 * 6 + 1)
+        self.assertEqual(table.split('\r\n')[1], '1,1,Музика,,1,100,Питання 100,Так,FALSE,TEXT,,,TEXT,,,none,FALSE,FALSE')
+        self.assertEqual(rows[1]['isDailyDouble'], 'TRUE')
+        self.assertEqual(table.split('\r\n')[6], ',' * 17)
+        self.assertEqual(table.split('\r\n')[-2], 'final,,Кіно,,,,Питання 0,Так,FALSE,TEXT,,,TEXT,,,,FALSE,FALSE')
+        self.assertEqual(notes, [])
+
+    def test_round_trip_keeps_everything(self):
+        image = f'questions/{"a" * 32}.png'
+        questions = [
+            self.question(100, text='Кома, "лапки"\nй новий рядок'),
+            self.question(200, kind='video', text='Що це?', media=CLIP, answerMedia=f'{CLIP}&audio=1'),
+            self.question(300, kind='audio', text='', media=CLIP, answer='', answerMedia=image),
+            self.question(500, kind='image', text='Хто?', media=image, gift=True),
+        ]
+        self.fill([('Перша', questions)], [('Друга', [self.question(700)])], final=self.question(0, theme='Фінал'))
+        before = editor.quiz_to_json(self.quiz)
+        with patch.object(default_storage, 'exists', return_value=True):
+            parsed = buzzinga.parse(self.export()[0].encode(), self.MEDIA)
+        editor.save_quiz(self.quiz, {'title': 'Пак', **parsed})
+        after = editor.quiz_to_json(self.quiz)
+        self.assertEqual(before['final'], after['final'])
+        for old, new in zip(before['rounds'], after['rounds'], strict=True):
+            self.assertEqual(old['themes'], new['themes'])
+
+    def test_equal_points_share_row(self):
+        self.fill([('А', [self.question(100), self.question(300)]), ('Б', [self.question(200), self.question(300)])])
+        rows = {(row['cat'], row['row']): row['customValue'] for row in self.export()[1]}
+        self.assertEqual((rows['А', '1'], rows['А', '2'], rows['А', '3']), ('100', '', '300'))
+        self.assertEqual((rows['Б', '1'], rows['Б', '2'], rows['Б', '3']), ('', '200', '300'))
+        self.assertEqual(self.export()[2], [])
+
+    def test_big_quiz_is_split_and_too_big_is_refused(self):
+        self.fill([('Довга', [self.question(points * 100) for points in range(1, 8)])])
+        _, rows, notes = self.export()
+        self.assertEqual({row['col'] for row in rows if row['clueText'].startswith('Питання')}, {'1', '2'})
+        self.assertIn('поділено на кілька категорій', notes[0])
+        self.fill([(f'Т{number}', [self.question(100)]) for number in range(19)])
+        with self.assertRaisesMessage(GameError, 'щонайбільше 3 раунди'):
+            self.export()
+
+    def test_export_warns_about_what_buzzinga_cannot_play(self):
+        self.fill([('А', [self.question(-100, answer=''),
+                          self.question(100, kind='video', media=f'questions/{"b" * 32}.mp4'),
+                          self.question(200, kind='audio', media=f'questions/{"b" * 32}.ogg')])])
+        _, rows, notes = self.export()
+        text = ' '.join(notes)
+        for part in ('від 1 до 9999', 'відеофайлів: 1', 'не у форматі MP3: 1', 'без відповіді: 1'):
+            self.assertIn(part, text)
+        self.assertEqual(rows[1]['clueText'], f'{self.MEDIA}questions/{"b" * 32}.mp4')
+
+    def test_import_points_and_defaults(self):
+        parsed = self.parse('1,1,А,,1,,Перше,Так,FALSE,TEXT,,,TEXT,,,none,FALSE,FALSE',
+                            '1,1,А,,2,,Друге,Так,yes,,,,,,,,,', '1,2,Б,,2,450,Третє,Так,,,,,,,,,,',
+                            'double,1,В,Опис,1200,,Четверте,Так,,,,,,,,,,', ',,,,,,,,,,,,,,,,,')
+        first, second = parsed['rounds']
+        self.assertEqual([[q['points'] for q in theme['questions']] for theme in first['themes']], [[200, 450], [450]])
+        self.assertTrue(first['themes'][0]['questions'][1]['gift'])
+        self.assertEqual(second['themes'][0]['questions'][0]['points'], 1200)
+        self.assertIsNone(parsed['final'])
+        self.assertIn('Описи категорій', parsed['notes'][0])
+
+    def test_import_media(self):
+        key = 'c' * 64
+        parsed = self.parse(f'1,1,А,,1,,{CLIP},{key},FALSE,VIDEO,Вгорі,Внизу,IMAGE,Сова,,none,TRUE,FALSE',
+                            f'final,,Ф,,,,https://site.example/a.mp3,{CLIP},FALSE,audio,,,VIDEO,,,,FALSE,TRUE')
+        question = parsed['rounds'][0]['themes'][0]['questions'][0]
+        self.assertEqual((question['kind'], question['media'], question['text']), ('audio', CLIP, 'Вгорі\nВнизу'))
+        self.assertEqual((question['answer'], question['answerMedia'], question['answerMediaKind']), ('Сова', '', 'image'))
+        self.assertEqual(question['answerMediaSource'], buzzinga.STORAGE + key)
+        self.assertEqual(parsed['final']['mediaSource'], 'https://site.example/a.mp3')
+        self.assertEqual(parsed['final']['answerMedia'], f'{CLIP}&audio=1')
+
+    def test_old_short_headers_and_semicolons(self):
+        table = 'Round;Cat;Val;Q;A;DD;Type\n1;А;200;Перше;Так;DD;\n1;Б;400;Друге;Так;;TEXT\n1;;400;Третє;Так;;'
+        themes = buzzinga.parse(table.encode('cp1251'), self.MEDIA)['rounds'][0]['themes']
+        self.assertEqual([theme['name'] for theme in themes], ['А', 'Б'])
+        self.assertTrue(themes[0]['questions'][0]['gift'])
+        self.assertEqual(themes[1]['questions'][0]['text'], 'Третє')
+
+    def test_bad_tables_are_explained(self):
+        with self.assertRaisesMessage(GameError, 'не таблиця Buzzinga'):
+            buzzinga.parse(b'\x89PNG\r\n\x1a\n\x00\x00', self.MEDIA)
+        with self.assertRaisesMessage(GameError, 'невідомий тип'):
+            self.parse('1,1,А,,1,,П,Так,,MOVIE,,,,,,,,')
+        with self.assertRaisesMessage(GameError, 'цілим числом'):
+            self.parse('1,1,А,,1,12.5,П,Так,,,,,,,,,,')
+        with self.assertRaisesMessage(GameError, 'жодного питання'):
+            self.parse()
+
+    def test_endpoint_belongs_to_author(self):
+        url = f'/api/quizzes/{self.quiz.pk}/buzzinga'
+        self.fill([('А', [self.question(100)])])
+        table = self.host.get(url).json()['csv']
+        response = self.host.post(url, {'file': SimpleUploadedFile('pack.csv', table.encode())})
+        self.assertEqual(response.json()['rounds'][0]['themes'][0]['name'], 'А')
+        self.assertEqual(self.host.post(url).status_code, 400)
+        stranger = Client()
+        self.assertEqual(stranger.get(url).status_code, 401)
+        stranger.force_login(User.objects.create_user('stranger', password='pass-12345'))
+        self.assertEqual(stranger.get(url).status_code, 404)
+
+
+class YoutubeScriptTests(TestCase):
+    # Плеєр живе лише в браузері: тести стежать, щоб ключові правила не загубилися під час правок
+    def setUp(self):
+        scripts = settings.BASE_DIR / 'static/quiz/js'
+        self.player = (scripts / 'youtube.js').read_text(encoding='utf-8')
+        self.game = (scripts / 'game.js').read_text(encoding='utf-8')
+        self.editor = (scripts / 'editor.js').read_text(encoding='utf-8')
+
+    def test_player_sends_referrer(self):
+        # Без адреси сайту YouTube показує помилку 153 замість відео
+        self.assertIn("referrerpolicy: 'strict-origin-when-cross-origin'", self.player)
+
+    def test_player_lives_outside_redrawn_question(self):
+        self.assertIn("h('div', { class: 'stage' }, this.stageMount, this.youtubeLayer)", self.game)
+        self.assertIn("new YoutubeMedia(cur.media, this.youtubeLayer, { audio: isAudio })", self.game)
+
+    def test_cover_with_title_is_hidden_until_clip_starts(self):
+        self.assertIn('this.shown = controls;', self.player)
+        self.assertIn('const visible = this.shown && ', self.player)
+
+    def test_editor_has_clip_fields_and_exchange(self):
+        for text in ("field('Початок', 'start')", "field('Кінець', 'end')", 'Лише звук, без відео',
+                     'Завантажити пак Buzzinga', 'Скачати для Buzzinga'):
+            self.assertIn(text, self.editor)

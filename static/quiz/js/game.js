@@ -1,5 +1,6 @@
 import { joinPage } from './join.js';
 import { api, formatDelta, formatScore, h, messagePage, root, storageGet, storageSet } from './util.js';
+import { YoutubeMedia, isYoutube } from './youtube.js';
 
 const SPEEDS = [5, 10, 15, 20, 30, 40, 60, 100];
 const MEDIA_DRIFT_SECONDS = 1.5;
@@ -101,7 +102,8 @@ class Game {
     this.introCard = null;
 
     this.topbarMount = h('div', { class: 'game-top' });
-    this.stageMount = h('div', { class: 'stage' });
+    this.stageMount = h('div', { class: 'stage-screen' });
+    this.youtubeLayer = h('div', { class: 'youtube-layer' });
     // Окремо від сцени: вона перемальовується щоразу, і повзунок вислизав би з-під пальця
     this.mediaMount = h('div', { class: 'game-media' });
     this.actionMount = h('div', { class: 'game-actions' });
@@ -133,7 +135,7 @@ class Game {
       h('div', { class: `game ${this.role}` },
         this.topbarMount,
         h('div', { class: 'game-body' },
-          h('div', { class: 'game-main' }, this.stageMount, this.mediaMount, this.actionMount),
+          h('div', { class: 'game-main' }, h('div', { class: 'stage' }, this.stageMount, this.youtubeLayer), this.mediaMount, this.actionMount),
           h('aside', { class: 'chat' },
             this.chatList,
             h('form', { class: 'chat-form', onSubmit: (event) => this.sendChat(event) },
@@ -721,15 +723,19 @@ class Game {
         }),
         audio: () => h('audio', { class: 'answer-audio', src: cur.answerMedia, controls: true, preload: 'metadata' }),
         image: () => h('img', { class: 'answer-media', src: cur.answerMedia, alt: 'Картинка до відповіді' }),
+        youtube: () => new YoutubeMedia(cur.answerMedia, this.youtubeLayer, {
+          controls: true, audio: cur.answerMedia.endsWith('&audio=1'),
+        }),
       }[cur.answerMediaKind]();
       this.applyVolume(el);
       this.answerMedia = { url: cur.answerMedia, el };
     }
-    return this.answerMedia.el;
+    return this.answerMedia.el.box ?? this.answerMedia.el;
   }
 
   stopAnswerMedia() {
     if (this.answerMedia?.el.pause) this.answerMedia.el.pause();
+    this.answerMedia?.el.remove();
     this.answerMedia = null;
   }
 
@@ -739,7 +745,7 @@ class Game {
       this.stopPlayback();
       const isAudio = cur.kind === 'audio';
       // Звук без елементів керування: перемотувати й ставити на паузу його може лише ведучий через гру
-      const el = isAudio
+      const el = isYoutube(cur.media) ? new YoutubeMedia(cur.media, this.youtubeLayer, { audio: isAudio }) : isAudio
         ? h('audio', { src: cur.media, preload: 'auto' })
         : h('video', { class: 'question-image', src: cur.media, playsinline: true, preload: 'auto' });
       const unblock = h('button', {
@@ -751,13 +757,14 @@ class Game {
         },
       }, isAudio ? '▶ Увімкнути звук' : '▶ Увімкнути відео');
       const wrap = isAudio
-        ? h('div', { class: 'video-wrap audio-wrap' }, h('div', { class: 'audio-note', 'aria-hidden': 'true' }, '♪'), el,
+        ? h('div', { class: 'video-wrap audio-wrap' }, h('div', { class: 'audio-note', 'aria-hidden': 'true' }, '♪'), el.box ?? el,
           unblock)
-        : h('div', { class: 'video-wrap' }, el, unblock);
+        : h('div', { class: 'video-wrap' }, el.box ?? el, unblock);
       this.applyVolume(el);
       // Після перемотування в когось файл довантажується довше. Наздоганяємо решту, але лише раз,
       // щоб на повільному інтернеті стрибки не йшли по колу
       el.addEventListener('playing', () => {
+        unblock.hidden = true;
         if (this.playback?.el !== el || this.playback.corrected) return;
         this.playback.corrected = true;
         this.alignPlayback(false);
@@ -898,7 +905,10 @@ class Game {
   }
 
   stopPlayback() {
-    if (this.playback) this.playback.el.pause();
+    if (this.playback) {
+      this.playback.el.pause();
+      this.playback.el.remove();
+    }
     this.playback = null;
   }
 

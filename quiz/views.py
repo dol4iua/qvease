@@ -25,7 +25,7 @@ from django.utils._os import safe_join
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from . import editor, rooms
+from . import buzzinga, editor, rooms
 from .forms import ProfileForm, RoomForm
 from .game import GameError
 from .login_throttle import client_address
@@ -299,12 +299,35 @@ def play_page(request, code):
 
 # API генератора
 
-@json_errors
-@api_login_required
-def quiz_api(request, pk):
+def _own_quiz(request, pk):
     quiz = Quiz.objects.filter(pk=pk, author=request.user).first()
     if quiz is None:
         raise GameError('Квіз не знайдено', 404)
+    return quiz
+
+
+@json_errors
+@api_login_required
+def quiz_buzzinga(request, pk):
+    """GET — квіз у таблиці Buzzinga, POST — прочитати її таблицю. Квіз змінює вже редактор, коли скопіює файли."""
+    quiz = _own_quiz(request, pk)
+    if request.method == 'GET':
+        table, notes = buzzinga.export(quiz, request.build_absolute_uri)
+        return JsonResponse({'csv': table, 'notes': notes})
+    if request.method == 'POST':
+        upload = request.FILES.get('file')
+        if upload is None:
+            raise GameError('Файл не передано')
+        if upload.size > buzzinga.MAX_CSV_MB * 1024 * 1024:
+            raise GameError(f'Таблиця більша за {buzzinga.MAX_CSV_MB} МБ', 413)
+        return JsonResponse(buzzinga.parse(upload.read(), request.build_absolute_uri(settings.MEDIA_URL)))
+    return HttpResponseNotAllowed(['GET', 'POST'])
+
+
+@json_errors
+@api_login_required
+def quiz_api(request, pk):
+    quiz = _own_quiz(request, pk)
     if request.method == 'GET':
         return JsonResponse(editor.quiz_to_json(quiz))
     if request.method == 'PUT':
@@ -321,6 +344,14 @@ def upload_media(request):
     if upload is None:
         raise GameError('Файл не передано')
     return JsonResponse(editor.save_upload(upload, request.POST.get('kind'), request.user), status=201)
+
+
+@post_only
+@json_errors
+@api_login_required
+def import_media(request):
+    data = read_json(request)
+    return JsonResponse(editor.import_media(data.get('url'), data.get('kind'), request.user), status=201)
 
 
 def _ranged_file(file, start, length):

@@ -1,4 +1,5 @@
 import { api, formatScore, h, messagePage, root } from './util.js';
+import { clipUrl, isYoutube, parseClip, youtubeFrame, youtubeThumb } from './youtube.js';
 
 const KINDS = [['text', 'Текст'], ['image', 'Картинка'], ['video', 'Відео'], ['audio', 'Музика або звук']];
 // Розширення поруч із типами: Windows інколи не знає типу файлу звуку і без них не показав би файл у виборі
@@ -26,7 +27,17 @@ const hasContent = (question) => question.text.trim() || question.answer.trim() 
 const isFilled = (question) => (question.kind === 'text' ? question.text.trim() : question.media);
 const kindLabel = (kind) => KINDS.find(([value]) => value === kind)[1];
 
+const formatClock = (seconds) => (seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '');
+// 95, 1:35 або 1:02:03. Порожнє поле — 0, незрозуміле — null
+const parseClock = (text) => {
+  const value = text.trim();
+  if (!/^(\d{1,5}(:\d{1,2}){0,2})?$/.test(value)) return null;
+  const seconds = value.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+  return seconds > 99999 ? null : seconds;
+};
+
 const mediaPreview = (url, path, alt, visualClass = 'q-thumb', audioClass = 'q-audio') => {
+  if (isYoutube(path)) return youtubeFrame(path, 'youtube-frame');
   if (VIDEO_FILE.test(path)) {
     return h('video', { class: visualClass, src: url, controls: true, playsinline: true, preload: 'metadata' });
   }
@@ -36,8 +47,9 @@ const mediaPreview = (url, path, alt, visualClass = 'q-thumb', audioClass = 'q-a
 
 // Вміст питання просто на комірці, щоб перевіряти табло, не відкриваючи кожне питання
 const cellContent = (question) => {
-  if (question.kind === 'image') {
-    return h('img', { class: 'editor-cell-media', src: question.mediaUrl, alt: '', loading: 'lazy' });
+  const youtube = question.kind === 'video' && isYoutube(question.media);
+  if (question.kind === 'image' || youtube) {
+    return h('img', { class: 'editor-cell-media', src: youtube ? youtubeThumb(question.media) : question.mediaUrl, alt: '', loading: 'lazy' });
   }
   if (question.kind === 'video') {
     // Без #t=0.1 Safari на iPhone лишає замість кадру порожнє місце
@@ -174,6 +186,7 @@ class Editor {
         this.round ? this.renderRoundHead() : h('div', { class: 'empty' }, 'Додай перший раунд'),
         this.board,
         this.renderFinal(),
+        this.renderBuzzinga(),
       ),
     );
     if (this.board) this.board.scrollLeft = scrollLeft;
@@ -393,7 +406,12 @@ class Editor {
       onClick: () => {
         answerEl.hidden = !answerEl.hidden;
         toggle.textContent = answerEl.hidden ? 'Показати відповідь' : 'Сховати відповідь';
-        if (answerEl.hidden) answerEl.querySelector('video, audio')?.pause();
+        if (answerEl.hidden) {
+          answerEl.querySelector('video, audio')?.pause();
+          // Сховане відео YouTube грало б далі
+          const frame = answerEl.querySelector('iframe');
+          if (frame) frame.replaceWith(frame.cloneNode());
+        }
         else answerEl.scrollIntoView({ block: 'nearest' });
       },
     }, 'Показати відповідь');
@@ -473,8 +491,11 @@ class Editor {
           h('select', {
             onChange: (event) => {
               question.kind = event.target.value;
-              question.media = '';
-              question.mediaUrl = '';
+              // Посилання на YouTube годиться і для відео, і для звуку
+              if (!isYoutube(question.media) || !['video', 'audio'].includes(question.kind)) {
+                question.media = '';
+                question.mediaUrl = '';
+              }
               error.textContent = '';
               this.touch();
               draw();
@@ -592,6 +613,11 @@ class Editor {
 
   renderMedia(question, draw, error) {
     if (question.kind === 'text') return null;
+    if (isYoutube(question.media)) {
+      return this.youtubeForm(question.media, question.kind === 'audio', error, draw, (url, audio) => {
+        Object.assign(question, { media: url, mediaUrl: url, kind: audio ? 'audio' : 'video' });
+      });
+    }
     if (question.media) {
       return h('div', { class: 'q-media' },
         mediaPreview(question.mediaUrl, question.media, 'Картинка до питання'),
@@ -606,13 +632,23 @@ class Editor {
       );
     }
     const { kind } = question;
-    return this.filePicker(ACCEPT[kind], () => kind, error, draw, ({ media, mediaUrl }) => {
-      // Поки файл вантажився, автор міг змінити тип питання
+    // Поки файл вантажився, автор міг змінити тип питання
+    const apply = ({ media, mediaUrl }) => {
       if (question.kind === kind) Object.assign(question, { media, mediaUrl });
-    });
+    };
+    return [
+      this.filePicker(ACCEPT[kind], () => kind, error, draw, apply),
+      kind === 'image' ? null : this.youtubeInput(error, draw, apply),
+    ];
   }
 
   renderAnswerMedia(question, draw, error) {
+    if (isYoutube(question.answerMedia)) {
+      return this.youtubeForm(question.answerMedia, parseClip(question.answerMedia).audio, error, draw, (url, audio) => {
+        const link = url && clipUrl({ ...parseClip(url), audio });
+        Object.assign(question, { answerMedia: link, answerMediaUrl: link });
+      });
+    }
     if (question.answerMedia) {
       return h('div', { class: 'q-media' },
         mediaPreview(question.answerMediaUrl, question.answerMedia, 'Картинка до відповіді'),
@@ -632,9 +668,165 @@ class Editor {
       if (file.type.startsWith('video/')) return 'video';
       return file.type.startsWith('audio/') ? 'audio' : 'image';
     };
-    return this.filePicker(ANSWER_ACCEPT, kindOf, error, draw, ({ media, mediaUrl }) => {
-      Object.assign(question, { answerMedia: media, answerMediaUrl: mediaUrl });
+    const apply = ({ media, mediaUrl }) => Object.assign(question, { answerMedia: media, answerMediaUrl: mediaUrl });
+    return [this.filePicker(ANSWER_ACCEPT, kindOf, error, draw, apply), this.youtubeInput(error, draw, apply)];
+  }
+
+  youtubeInput(error, draw, apply) {
+    const input = h('input', {
+      type: 'url', placeholder: 'Посилання на YouTube', 'aria-label': 'Посилання на YouTube',
+      onKeydown: (event) => {
+        if (event.key === 'Enter') add();
+      },
     });
+    const add = async () => {
+      error.textContent = '';
+      try {
+        apply(await api('/api/media/import', { method: 'POST', body: { url: input.value, kind: 'video' } }));
+        this.touch();
+        draw();
+        this.render();
+      } catch (err) {
+        error.textContent = err.message;
+      }
+    };
+    return h('div', { class: 'q-youtube' }, input, h('button', { class: 'btn', onClick: add }, 'Додати'));
+  }
+
+  // Уривок і режим «лише звук». apply('', …) прибирає відео
+  youtubeForm(url, audio, error, draw, apply) {
+    const clip = parseClip(url);
+    const preview = h('div', {}, youtubeFrame(url, 'youtube-frame'));
+    const field = (label, name) => h('label', {}, label, h('input', {
+      value: formatClock(clip[name]),
+      placeholder: name === 'start' ? '0:00' : 'до кінця',
+      onChange: (event) => {
+        const seconds = parseClock(event.target.value);
+        const next = { ...clip, [name]: seconds };
+        if (seconds === null) error.textContent = 'Час пиши як 1:35 або в секундах';
+        else if (next.end && next.end <= next.start) error.textContent = 'Кінець має бути пізніше за початок';
+        else {
+          error.textContent = '';
+          clip[name] = seconds;
+          event.target.value = formatClock(seconds);
+          apply(clipUrl({ ...clip, audio: false }), audio);
+          preview.replaceChildren(youtubeFrame(clipUrl(clip), 'youtube-frame'));
+          this.touch();
+        }
+      },
+    }));
+    return h('div', { class: 'q-youtube-clip' },
+      preview,
+      h('div', { class: 'q-youtube-times' }, field('Початок', 'start'), field('Кінець', 'end')),
+      h('label', { class: 'public-toggle' },
+        h('input', {
+          type: 'checkbox',
+          checked: audio,
+          onChange: (event) => {
+            apply(clipUrl({ ...clip, audio: false }), event.target.checked);
+            this.touch();
+            draw();
+          },
+        }),
+        'Лише звук, без відео',
+      ),
+      h('button', {
+        class: 'btn btn-small',
+        onClick: () => {
+          apply('', audio);
+          this.touch();
+          draw();
+        },
+      }, 'Прибрати відео'),
+    );
+  }
+
+  renderBuzzinga() {
+    const input = h('input', {
+      type: 'file', accept: '.csv,text/csv', hidden: true,
+      onChange: (event) => {
+        const file = event.target.files[0];
+        event.target.value = '';
+        if (file) this.importBuzzinga(file);
+      },
+    });
+    const busy = Boolean(this.buzzinga?.busy);
+    return h('section', { class: 'editor-buzzinga' },
+      h('h2', {}, 'Обмін із Buzzinga'),
+      h('p', { class: 'field-help' }, 'Таблиця CSV підходить обом сайтам. Завантажений пак замінить усі раунди цього квіза.'),
+      h('div', { class: 'q-media' },
+        input,
+        h('button', { class: 'btn', disabled: busy, onClick: () => input.click() }, 'Завантажити пак Buzzinga'),
+        h('button', { class: 'btn', disabled: busy, onClick: () => this.exportBuzzinga() }, 'Скачати для Buzzinga'),
+      ),
+      h('div', { role: 'status' },
+        this.buzzinga ? h('p', {}, this.buzzinga.text) : null,
+        this.buzzinga?.notes?.length ? h('ul', {}, this.buzzinga.notes.map((note) => h('li', {}, note))) : null,
+      ),
+    );
+  }
+
+  showBuzzinga(text, notes = [], busy = false) {
+    this.buzzinga = { text, notes, busy };
+    this.render();
+  }
+
+  async exportBuzzinga() {
+    try {
+      await this.save();
+      const { csv, notes } = await api(`/api/quizzes/${this.quiz.id}/buzzinga`);
+      const link = h('a', {
+        href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })),
+        download: `${this.quiz.title.replace(/[\\/:*?"<>|]/g, ' ').trim() || 'quiz'}.csv`,
+      });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      this.showBuzzinga('Таблицю скачано. У Buzzinga відкрий табло й натисни Upload CSV.', notes);
+    } catch (err) {
+      this.showBuzzinga(err.message);
+    }
+  }
+
+  async importBuzzinga(file) {
+    const used = this.quiz.final || this.quiz.rounds.some((round) => round.themes.some(
+      (theme) => theme.name || theme.questions.some(hasContent)));
+    if (used && !confirm('Замінити всі раунди й супер питання цього квіза паком із файлу?')) return;
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      this.showBuzzinga('Читаю таблицю…', [], true);
+      const { rounds, final, notes } = await api(`/api/quizzes/${this.quiz.id}/buzzinga`, { method: 'POST', form });
+      const places = rounds.flatMap((round) => round.themes.flatMap((theme) => theme.questions.map(
+        (question) => ({ question, name: `«${theme.name}», ${question.points}` }))));
+      if (final) places.push({ question: final, name: 'Супер питання' });
+      const files = places.flatMap(({ question, name }) => [
+        { question, name, url: question.mediaSource, kind: question.kind, media: 'media', mediaUrl: 'mediaUrl' },
+        { question, name: `${name}, відповідь`, url: question.answerMediaSource, kind: question.answerMediaKind,
+          media: 'answerMedia', mediaUrl: 'answerMediaUrl' },
+      ]).filter(({ url }) => url);
+      // По одному: файли великі, а сервер один на всіх
+      for (const [index, item] of files.entries()) {
+        this.showBuzzinga(`Копіюю файли: ${index + 1} з ${files.length}…`, [], true);
+        try {
+          const saved = await api('/api/media/import', { method: 'POST', body: { url: item.url, kind: item.kind } });
+          item.question[item.media] = saved.media;
+          item.question[item.mediaUrl] = saved.mediaUrl;
+        } catch (err) {
+          notes.push(`${item.name}: ${err.message}`);
+        }
+      }
+      for (const { question } of places) {
+        delete question.mediaSource;
+        delete question.answerMediaSource;
+        delete question.answerMediaKind;
+      }
+      Object.assign(this.quiz, { rounds, final, title: this.quiz.title.trim() || file.name.replace(/\.csv$/i, '').slice(0, 120) });
+      this.roundIndex = 0;
+      this.touch();
+      this.showBuzzinga(`Пак завантажено, питань: ${places.length}.`, notes);
+    } catch (err) {
+      this.showBuzzinga(err.message);
+    }
   }
 
   filePicker(accept, kindOf, error, draw, apply) {

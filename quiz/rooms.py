@@ -14,6 +14,7 @@ from django.utils import timezone
 
 from . import game
 from .game import GameError
+from .media_links import media_url
 from .models import FinalQuestion, GameRoom
 
 IDLE_EVICT_SECONDS = 12 * 60 * 60
@@ -90,8 +91,8 @@ def quiz_snapshot(quiz):
                             'kind': question.kind,
                             'text': question.text,
                             'answer': question.answer,
-                            'media': question.media.url if question.media else '',
-                            'answer_media': question.answer_media.url if question.answer_media else '',
+                            'media': media_url(question.media),
+                            'answer_media': media_url(question.answer_media),
                             'gift': question.is_gift,
                         }
                         for question in theme.questions.all()
@@ -113,8 +114,8 @@ def final_snapshot(quiz):
         'kind': final.kind,
         'text': final.text,
         'answer': final.answer,
-        'media': final.media.url if final.media else '',
-        'answer_media': final.answer_media.url if final.answer_media else '',
+        'media': media_url(final.media),
+        'answer_media': media_url(final.answer_media),
     }
 
 
